@@ -1,0 +1,20 @@
+#!/usr/bin/env sh
+set -eu
+
+staged=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.(md|i18n\.yaml)$' || true)
+if [ -n "$staged" ]; then
+  # Filter to in-scope non-excluded files
+  anchors=""
+  for f in $staged; do
+    case "$f" in
+      AGENTS.md|CLAUDE.md|docs/AGENTS.md|docs/i18n/terminology.md) ;;
+      README.*|*/README.*|docs/*)
+        anchors="$anchors $f"
+        ;;
+    esac
+  done
+  if [ -n "$anchors" ]; then
+    # shellcheck disable=SC2086
+    node scripts/verify-translation-pairing.ts --cached $anchors
+  fi
+fi

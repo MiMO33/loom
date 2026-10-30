@@ -1,0 +1,8 @@
+{
+  "excluded": [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "docs/AGENTS.md",
+    "docs/i18n/terminology.md"
+  ]
+}

@@ -1,0 +1,25 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   npm run verify-translation-pairing -- --write README.md
+/loom:
+  en: f25950a627a3d84b
+  zh: e32d3e8af734f96d
+/loom/build-and-launch-macos-only:
+  en: 4a8a79c038585cfa
+  zh: 2dfcdddb4bc094fe
+/loom/usage:
+  en: 2059c14409dcb733
+  zh: 1f0576df5d757fa2
+/loom/usage/tools-and-hooks:
+  en: 967fc7f6dae7d094
+  zh: d9c8c49e7fc43a29
+/loom/usage/reporting-output-files:
+  en: 4ad7eb4c43931940
+  zh: 45f626e7416058aa
+/loom/local-data:
+  en: 66b254ca21ac0c77
+  zh: 583dde598cdc9b79
+/loom/verification:
+  en: 80937328f4f7b240
+  zh: f88454c968d631e0

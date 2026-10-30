@@ -12,5 +12,6 @@
 	<key>CFBundleVersion</key><string>@VERSION@</string>
 	<key>LSMinimumSystemVersion</key><string>12.0</string>
 	<key>NSHighResolutionCapable</key><true/>
+	<key>NSAppleEventsUsageDescription</key><string>Loom 需要控制终端应用以在项目目录中打开交互式 Agent 会话。</string>
 </dict>
 </plist>

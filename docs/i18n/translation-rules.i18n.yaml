@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for translation-rules.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   npm run verify-translation-pairing -- --write docs/i18n/translation-rules.md
+/translation-rules:
+  en: ac44f39d51c10b86
+  zh: c17f52500eb79f77
+/translation-rules/faithfulness:
+  en: f7600af08c16b90e
+  zh: 1da62b30206630f4
+/translation-rules/structure-preservation:
+  en: 6a9a4969d07c4477
+  zh: abad9d207ef7137c
+/translation-rules/terminology-and-typography:
+  en: 78500e26082a3955
+  zh: 3c5f497a873acba8

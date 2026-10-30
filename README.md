@@ -1,10 +1,12 @@
 # Loom
 
-单人、本机、中文界面的 macOS Agent 任务看板桌面应用。基于 Go + Wails v3 + AppKit (`cgo`) 构建原生 macOS 桌面窗口与菜单栏图标，前端界面通过 `//go:embed` 内嵌于单一二进制中。
+English | [中文](README.zh.md)
 
-## 构建与启动（仅支持 macOS）
+A single-user, local macOS Agent kanban board desktop application with a Chinese UI. Built on Go + Wails v3 + AppKit (`cgo`) for a native macOS desktop window and menu bar icon, with frontend assets embedded into a single binary via `//go:embed`.
 
-需要 macOS 12.0+、Git，以及已安装并登录的 Claude Code / Codex / Pi 中至少一个工具。交互模式需要 tmux；创建 PR 需要已登录的 GitHub CLI（`gh`）。
+## Build and launch (macOS only)
+
+Requires macOS 12.0+, Git, and at least one installed and authenticated Agent CLI among Claude Code, Codex, or Pi. Interactive mode requires tmux; creating a PR requires an authenticated GitHub CLI (`gh`).
 
 ```sh
 cd /Users/qitianyuan/code/loom
@@ -12,7 +14,7 @@ make app
 open loom.app
 ```
 
-也可直接运行命令行或开发模式：
+You can also run the CLI or development mode directly:
 
 ```sh
 ./loom          # 启动桌面窗口与菜单栏图标
@@ -21,36 +23,36 @@ open loom.app
 make dev        # 开发模式运行
 ```
 
-从 Finder 或 Dock 启动 `loom.app` 时，应用会自动读取登录 Shell 的 `PATH`（如 `~/.local/bin`、`/opt/homebrew/bin`、`nvm` 等）及 Agent 环境变量。关闭主窗口会隐藏到后台并保留菜单栏图标，正在运行的 Agent 任务不会中断；点击 Dock 图标或菜单栏图标可随时重新唤起窗口。
+When `loom.app` launches from Finder or the Dock, it automatically resolves the login shell `PATH` (`~/.local/bin`, `/opt/homebrew/bin`, `nvm`, etc.) and Agent environment variables. Closing the main window hides the app to the background while keeping the menu bar icon and running Agent tasks alive; clicking the Dock icon or menu bar icon reopens the window at any time.
 
-数据目录默认位于 `~/.loom/`（首次启动若存在旧版 `~/.agent-kanban/` 数据会自动迁移）。
+The default data directory is `~/.loom/` (existing `~/.agent-kanban/` data is migrated automatically on first launch).
 
-## 使用
+## Usage
 
-1. 新建任务，填写需求和项目目录（可直接点击「选择…」调用 macOS 原生目录选择器）。归档目录默认使用 `/tmp`，留空时也写入 `/tmp`；可按任务改为 Obsidian 笔记库中的目录。项目目录留空时，使用该任务自己的 `output/` 目录。
-2. 可先放入 todo 并继续编辑，或直接运行。将 todo 卡片拖到 doing 也会启动 Agent。
-3. 一次性任务默认 headless，全部正常结束后自动提交并归档。失败或中止的任务进入 waiting，等待处理。
-4. 取消一次性任务后可选择 tmux。所有工作 session 停止或等待输入时，进入 waiting；任一 session 恢复运行时回到 doing。
-5. 详情侧栏可追加 Agent、查看产物与日志、发送消息、查看 diff。headless 对话使用明确的原生 session ID 恢复；attach 会将已结束的 headless session 恢复到 tmux 并在 macOS Terminal 中打开。
-6. waiting 中点击确认完成，检查 diff，然后选择「提交并完成」或「提交并创建 PR」。无 Git 仓库时直接确认归档。
+1. Create a task and fill in the prompt and project directory (click "选择…" to open the macOS native directory picker). The archive directory defaults to `/tmp` (also `/tmp` when left blank) and can be set per task to a directory inside an Obsidian vault. When the project directory is blank, the task uses its own `output/` directory.
+2. Save the task in todo to continue editing, or run it immediately. Dragging a todo card into doing also starts the Agent.
+3. One-shot tasks run headless by default and automatically commit and archive once all sessions finish cleanly. Failed or aborted tasks move to waiting for handling.
+4. Unchecking one-shot mode allows selecting tmux. When all worker sessions stop or wait for input, the task moves to waiting; when any session resumes running, it returns to doing.
+5. The details sidebar lets you append Agents, inspect artifacts and logs, send follow-up messages, and view the diff. Headless conversations resume with their explicit native session ID; attach restores a finished headless session into tmux and opens it in macOS Terminal.
+6. In waiting, click confirm completion, review the diff, and choose either "提交并完成" (commit and finish) or "提交并创建 PR" (commit and create PR). Tasks without a Git repository archive directly upon confirmation.
 
-### 工具与 Hook
+### Tools and Hooks
 
-| 工具 | headless | tmux / 继续交流 | 状态检测 |
+| Tool | headless | tmux / follow-up | Status detection |
 | --- | --- | --- | --- |
-| Claude Code | `--print --output-format stream-json` | `--resume <id>` | 本次运行专用 `--settings` 注入 `loom hook` |
-| Codex | `exec --json` | `resume <id>` / `exec resume <id>` | 本次调用的 inline hooks 调用 `loom hook` |
-| Pi | `--mode json --print` | 明确的 `--session` | 本次运行生成的 extension 调用 `loom hook` |
+| Claude Code | `--print --output-format stream-json` | `--resume <id>` | Per-run `--settings` injects `loom hook` |
+| Codex | `exec --json` | `resume <id>` / `exec resume <id>` | Per-invocation inline hooks call `loom hook` |
+| Pi | `--mode json --print` | Explicit `--session` | Per-run generated extension calls `loom hook` |
 
-### 输出文件回报
+### Reporting output files
 
-Agent 可在 Loom 注入的任务环境中直接调用 `loom` 二进制回报输出文件：
+An Agent running inside a Loom task environment can invoke the `loom` binary directly to report output files:
 
 ```sh
 loom output '/绝对路径/报告.md' '/绝对路径/产物.html'
 ```
 
-## 本地数据
+## Local data
 
 ```text
 ~/.loom/
@@ -71,7 +73,7 @@ loom output '/绝对路径/报告.md' '/绝对路径/产物.html'
 └── archive/<task_id>.md
 ```
 
-## 验证
+## Verification
 
 ```sh
 make test

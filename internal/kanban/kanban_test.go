@@ -779,4 +779,52 @@ func TestTaskWindowAPI(t *testing.T) {
 	}
 }
 
+func TestAttachUsesProjectWorkingDir(t *testing.T) {
+	e := setupTest(t, false)
+	task := e.createTask(DraftInput{
+		Title:      "Attach 工作目录测试",
+		Tool:       ToolClaude,
+		Mode:       ModeTmux,
+		OneShot:    false,
+		ProjectDir: e.project,
+	})
+	sess := &Session{
+		ID:       "sess-attach-test",
+		Kind:     "work",
+		Tool:     ToolClaude,
+		Mode:     ModeTmux,
+		Status:   SessionAwaiting,
+		RunID:    "run-attach-test",
+		TmuxName: "ak-sess-attach-test",
+	}
+	task.Status = StatusDoing
+	task.Sessions = []*Session{sess}
+	if err := os.MkdirAll(e.manager.RunDir(task, sess), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := e.manager.Attach(task, sess, false)
+	if err != nil {
+		t.Fatalf("Attach failed: %v", err)
+	}
+	wantPrefix := "cd " + Quote(e.project) + " && tmux attach-session -t 'ak-sess-attach-test'"
+	if res.Command != wantPrefix {
+		t.Fatalf("unexpected attach command:\n got: %s\nwant: %s", res.Command, wantPrefix)
+	}
+
+	scriptPath := filepath.Join(e.manager.RunDir(task, sess), "attach.command")
+	scriptBytes, err := os.ReadFile(scriptPath)
+	if err != nil {
+		t.Fatalf("read attach.command: %v", err)
+	}
+	scriptText := string(scriptBytes)
+	if !strings.Contains(scriptText, "cd "+Quote(e.project)+" || exit 1") {
+		t.Fatalf("attach.command missing cd to project dir:\n%s", scriptText)
+	}
+	if !strings.Contains(scriptText, "attach-session -t 'ak-sess-attach-test'") {
+		t.Fatalf("attach.command missing tmux attach-session:\n%s", scriptText)
+	}
+}
+
+
 

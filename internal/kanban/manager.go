@@ -734,22 +734,68 @@ func (m *Manager) Attach(task *Task, session *Session, openTerminal bool) (*Atta
 			return nil, err
 		}
 	}
-	command := "tmux attach-session -t " + Quote(session.TmuxName)
+	m.mu.Lock()
+	cwd := m.workingDir(task)
+	script := filepath.Join(m.RunDir(task, session), "attach.command")
+	termChoice := m.Store.Data.Settings.SessionTerminal
+	m.mu.Unlock()
+
+	tmuxCmd := "tmux attach-session -t " + Quote(session.TmuxName)
+	command := tmuxCmd
+	if cwd != "" {
+		command = "cd " + Quote(cwd) + " && " + tmuxCmd
+	}
+
+	tmuxBin := "tmux"
+	if p, err := exec.LookPath("tmux"); err == nil && p != "" {
+		tmuxBin = p
+	}
+	execTmux := "exec " + Quote(tmuxBin) + " attach-session -t " + Quote(session.TmuxName)
+	scriptLines := []string{"#!/bin/sh"}
+	if cwd != "" {
+		scriptLines = append(scriptLines,
+			"cd "+Quote(cwd)+" || exit 1",
+			`printf '\033]7;file://%s%s\033\\' "$(hostname)" `+Quote(cwd),
+		)
+	}
+	scriptLines = append(scriptLines, execTmux, "")
+	_ = os.WriteFile(script, []byte(strings.Join(scriptLines, "\n")), 0o700)
+
 	opened := false
 	if openTerminal {
-		m.mu.Lock()
-		script := filepath.Join(m.RunDir(task, session), "attach.command")
-		termChoice := m.Store.Data.Settings.SessionTerminal
-		m.mu.Unlock()
-		_ = os.WriteFile(script, []byte("#!/bin/sh\nexec "+command+"\n"), 0o700)
-		args := append(TerminalOpenArgs(termChoice), script)
-		if err := exec.Command("open", args...).Run(); err == nil {
+		if termChoice == "com.mitchellh.ghostty" && openGhosttySession(cwd, execTmux) {
 			opened = true
-		} else if termChoice != "" && exec.Command("open", "-a", "Terminal", script).Run() == nil {
-			opened = true
+		} else {
+			args := append(TerminalOpenArgs(termChoice), script)
+			if err := exec.Command("open", args...).Run(); err == nil {
+				opened = true
+			} else if termChoice != "" && exec.Command("open", "-a", "Terminal", script).Run() == nil {
+				opened = true
+			}
 		}
 	}
 	return &AttachResult{Command: command, Opened: opened}, nil
+}
+
+func openGhosttySession(cwd, execTmux string) bool {
+	shCmd := execTmux
+	if cwd != "" {
+		shCmd = "cd " + Quote(cwd) + " && " + execTmux
+	}
+	appleScript := `on run argv
+	set workDir to item 1 of argv
+	set attachCmd to item 2 of argv
+	tell application id "com.mitchellh.ghostty"
+		activate
+		set cfg to new surface configuration
+		if workDir is not "" then
+			set initial working directory of cfg to workDir
+		end if
+		set command of cfg to attachCmd
+		new tab with configuration cfg
+	end tell
+end run`
+	return exec.Command("osascript", "-e", appleScript, cwd, "/bin/sh -c "+Quote(shCmd)).Run() == nil
 }
 
 func (m *Manager) Stop(task *Task, session *Session) error {

@@ -21,6 +21,12 @@ Loom 参考 Magpie 的技术栈与桌面壳设计，是一个**仅面向 macOS (
 ```sh
 make app     # 构建前端 + 编译 Go 二进制 + 打包 macOS loom.app
 make build   # 构建前端 + 编译 ./loom 二进制
-make test    # 运行 go vet ./... && go test ./...
+make test    # 运行双语文档配对检查 + go vet ./... && go test ./...
 make dev     # 开发模式运行桌面端
+npm run verify-translation-pairing  # 校验全仓中英双语 Markdown 配对与章节哈希
 ```
+
+## 双语文档规范（i18n）
+
+- 除 [scripts/translation-pairing.manifest.json](scripts/translation-pairing.manifest.json) 明确排除的文件外，根目录 `README.md` 及 `docs/**` 下的所有文档均须按 [docs/i18n/README.md](docs/i18n/README.md) 维护同目录三元组：`foo.md`（英文）、`foo.zh.md`（简体中文）、`foo.i18n.yaml`（章节一致性哈希）。
+- 修改任一语言文档时，必须在同一次改动中参考 [docs/i18n/terminology.md](docs/i18n/terminology.md) 与 [docs/i18n/translation-rules.md](docs/i18n/translation-rules.md) 同步更新另一侧，并运行 `npm run verify-translation-pairing -- --write <path>` 重新记录 `.i18n.yaml` 后再执行 `npm run verify-translation-pairing` 验证通过。

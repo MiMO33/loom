@@ -8,7 +8,8 @@
     "build": "make app",
     "dev": "make dev",
     "test": "make test",
-    "check": "tsc --noEmit && node scripts/verify-translation-pairing.ts",
+    "check": "tsc --noEmit && node scripts/verify-md-links.ts && node scripts/verify-translation-pairing.ts",
+    "verify-md-links": "node scripts/verify-md-links.ts",
     "verify-translation-pairing": "node scripts/verify-translation-pairing.ts"
   },
   "dependencies": {

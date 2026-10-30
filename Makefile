@@ -42,6 +42,7 @@ app: build
 	@echo "  loom.app"
 
 test: ui internal/gui/tray.png
+	npm run verify-md-links
 	npm run verify-translation-pairing
 	$(GO) vet ./... && $(GO) test ./...
 

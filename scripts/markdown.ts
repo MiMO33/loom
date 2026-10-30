@@ -150,3 +150,33 @@ export function markdownDestination(source: string, node: MarkdownDestinationNod
   const absolute = { start: start + range.start, end: start + range.end }
   return { ...absolute, url: source.slice(absolute.start, absolute.end) }
 }
+
+/** Text a reader sees from one Markdown node; raw HTML itself contributes none. */
+function renderedText(node: Nodes): string {
+  if (node.type === 'text' || node.type === 'inlineCode') return node.value
+  if (node.type === 'image' || node.type === 'imageReference') return node.alt ?? ''
+  if (node.type === 'break') return ' '
+  if ('children' in node) return node.children.map(child => renderedText(child)).join('')
+  return ''
+}
+
+/**
+ * Return every parsed Markdown heading with its rendered text and source line.
+ * @param source - Markdown source whose headings are returned.
+ * @param tree - the {@link parseMarkdown} result for exactly `source`, when the caller already has it.
+ * @returns headings in document order.
+ */
+export function markdownHeadingLines(source: string, tree: Nodes = parseMarkdown(source)): MarkdownHeadingLine[] {
+  const rawLines = source.split('\n')
+  const headings: MarkdownHeadingLine[] = []
+  visitMarkdown(tree, (node) => {
+    if (node.type !== 'heading' || node.position === undefined) return
+    headings.push({
+      depth: node.depth,
+      index: node.position.start.line,
+      raw: rawLines[node.position.start.line - 1] ?? '',
+      text: renderedText(node),
+    })
+  })
+  return headings
+}

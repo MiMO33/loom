@@ -1,6 +1,12 @@
 #!/usr/bin/env sh
 set -eu
 
+staged_md=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.md$' || true)
+if [ -n "$staged_md" ]; then
+  # shellcheck disable=SC2086
+  node scripts/verify-md-links.ts --cached $staged_md
+fi
+
 staged=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.(md|i18n\.yaml)$' || true)
 if [ -n "$staged" ]; then
   # Filter to in-scope non-excluded files

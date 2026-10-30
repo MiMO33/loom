@@ -21,8 +21,9 @@ Loom 参考 Magpie 的技术栈与桌面壳设计，是一个**仅面向 macOS (
 ```sh
 make app     # 构建前端 + 编译 Go 二进制 + 打包 macOS loom.app
 make build   # 构建前端 + 编译 ./loom 二进制
-make test    # 运行双语文档配对检查 + go vet ./... && go test ./...
+make test    # 运行增量 Markdown 链接检查 + 双语文档配对检查 + go vet ./... && go test ./...
 make dev     # 开发模式运行桌面端
+npm run verify-md-links             # 增量校验修改/暂存的 Markdown 相对链接与锚点（支持 --cached / <files...> / --all）
 npm run verify-translation-pairing  # 校验全仓中英双语 Markdown 配对与章节哈希
 ```
 

@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -45,6 +46,7 @@ func appIconFor() []byte {
 type host struct {
 	app      *application.App
 	main     *application.WebviewWindow
+	taskWins map[string]*application.WebviewWindow
 	tray     *application.SystemTray
 	manager  *kanban.Manager
 	notifier *notifier
@@ -60,12 +62,33 @@ func (h *host) whenReady(fn func()) {
 	}()
 }
 
+func (h *host) anyWindowOpen() bool {
+	return application.InvokeSyncWithResult(func() bool {
+		if h.main != nil && windowOpen(h.main) {
+			return true
+		}
+		for _, w := range h.taskWins {
+			if w != nil && windowOpen(w) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 func (h *host) ShowMain() {
 	application.InvokeSync(func() { h.openMain() })
 }
 
 func (h *host) ShowTask(taskID string) {
 	application.InvokeSync(func() {
+		if taskID != "" {
+			if w := h.taskWins[taskID]; w != nil && windowOpen(w) {
+				h.syncDock(true)
+				showHere(w)
+				return
+			}
+		}
 		h.openMain()
 		if h.main != nil && taskID != "" {
 			b, _ := json.Marshal(taskID)
@@ -98,7 +121,7 @@ func (h *host) hideMain() {
 			h.main.Hide()
 		}
 	})
-	h.syncDock(false)
+	h.syncDock(h.anyWindowOpen())
 }
 
 func (h *host) syncDock(shown bool) {
@@ -109,7 +132,15 @@ func (h *host) syncDock(shown bool) {
 	dockMode := h.manager.Store.Data.Settings.Normalized().Dock
 	h.manager.Unlock()
 	full := application.InvokeSyncWithResult(func() bool {
-		return h.main != nil && h.main.IsFullscreen()
+		if h.main != nil && h.main.IsFullscreen() {
+			return true
+		}
+		for _, w := range h.taskWins {
+			if w != nil && w.IsFullscreen() {
+				return true
+			}
+		}
+		return false
 	})
 	inDock := dockMode == "always" || (dockMode == "window" && shown) || full
 	setDockVisible(inDock, shown)
@@ -118,10 +149,18 @@ func (h *host) syncDock(shown bool) {
 func (h *host) ApplySettings(s kanban.Settings) {
 	s = s.Normalized()
 	setWindowZoom(h.main, s.TextSize)
-	shown := application.InvokeSyncWithResult(func() bool {
-		return h.main != nil && windowOpen(h.main)
-	})
-	h.syncDock(shown)
+	for _, w := range application.InvokeSyncWithResult(func() []*application.WebviewWindow {
+		wins := make([]*application.WebviewWindow, 0, len(h.taskWins))
+		for _, w := range h.taskWins {
+			if w != nil {
+				wins = append(wins, w)
+			}
+		}
+		return wins
+	}) {
+		setWindowZoom(w, s.TextSize)
+	}
+	h.syncDock(h.anyWindowOpen())
 	if h.notifier != nil && s.NotifyTaskEnd != nil && *s.NotifyTaskEnd {
 		go h.notifier.allowed()
 	}
@@ -154,10 +193,95 @@ func (h *host) ChooseFolder(title string) (string, error) {
 		CanChooseFiles(false).
 		CanCreateDirectories(true).
 		SetTitle(title)
-	if w := application.InvokeSyncWithResult(func() *application.WebviewWindow { return h.main }); w != nil {
+	if w := application.InvokeSyncWithResult(func() *application.WebviewWindow {
+		if cur, ok := h.app.Window.Current().(*application.WebviewWindow); ok && cur != nil {
+			return cur
+		}
+		return h.main
+	}); w != nil {
 		d.AttachToWindow(w)
 	}
 	return d.PromptForSingleSelection()
+}
+
+func (h *host) OpenTaskWindow(taskID, title string) error {
+	if h.app == nil {
+		return fmt.Errorf("桌面窗口未初始化")
+	}
+	winTitle := strings.TrimSpace(title)
+	if winTitle == "" {
+		winTitle = "Loom · 任务详情"
+	} else {
+		winTitle = winTitle + " · Loom"
+	}
+	textSize := 100
+	theme := "system"
+	if h.manager != nil {
+		h.manager.Lock()
+		s := h.manager.Store.Data.Settings.Normalized()
+		textSize = s.TextSize
+		theme = s.Theme
+		h.manager.Unlock()
+	}
+	application.InvokeSync(func() {
+		if h.taskWins == nil {
+			h.taskWins = make(map[string]*application.WebviewWindow)
+		}
+		if existing := h.taskWins[taskID]; existing != nil {
+			existing.SetTitle(winTitle)
+			h.syncDock(true)
+			showHere(existing)
+			return
+		}
+		bg := application.NewRGB(250, 249, 245)
+		if theme == "dark" {
+			bg = application.NewRGB(24, 24, 23)
+		}
+		w := h.app.Window.NewWithOptions(application.WebviewWindowOptions{
+			Name:             "task-" + taskID,
+			Title:            winTitle,
+			URL:              "/?task=" + url.QueryEscape(taskID),
+			Width:            980,
+			Height:           760,
+			MinWidth:         680,
+			MinHeight:        480,
+			Hidden:           true,
+			BackgroundColour: bg,
+			Mac: application.MacWindow{
+				TitleBar:           application.MacTitleBarHiddenInset,
+				CollectionBehavior: application.MacWindowCollectionBehaviorMoveToActiveSpace,
+			},
+		})
+		h.taskWins[taskID] = w
+		w.RegisterHook(events.Common.WindowClosing, func(*application.WindowEvent) {
+			if h.taskWins[taskID] == w {
+				delete(h.taskWins, taskID)
+			}
+			application.InvokeAsync(func() {
+				h.syncDock(h.anyWindowOpen())
+			})
+		})
+		plainTitlebar(w)
+		setWindowZoom(w, textSize)
+		h.syncDock(true)
+		showHere(w)
+	})
+	return nil
+}
+
+func (h *host) CloseTaskWindow(taskID string) {
+	if h.app == nil {
+		return
+	}
+	application.InvokeSync(func() {
+		w := h.taskWins[taskID]
+		if w == nil {
+			return
+		}
+		delete(h.taskWins, taskID)
+		w.Close()
+	})
+	h.syncDock(h.anyWindowOpen())
 }
 
 func (h *host) OpenFolder(path string) error {

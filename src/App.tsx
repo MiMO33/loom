@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowUpRight, Check, ChevronDown, ExternalLink, FileText, Folder, FolderOpen, GitBranch, LoaderCircle, MessageSquare, Play, Plus, RefreshCw, Search, Settings as SettingsIcon, Terminal, Trash2, X } from 'lucide-react';
 import type { Board, Health, SettingsView, Task, TaskStatus } from '../shared/types';
 import { toolLabels } from '../shared/types';
-import { api, applyThemeAndZoom, chooseFolder, confirmAction, copyText, date, openFolder, post, removeProject, removeTask, selectProject, setTaskArchived, shortPath } from './api';
+import { api, applyThemeAndZoom, chooseFolder, closeTaskWindow, confirmAction, copyText, date, openFolder, openTaskWindow, post, removeProject, removeTask, selectProject, setTaskArchived, shortPath } from './api';
 import { SessionRow, ToolMark } from './components';
 import { TaskEditor } from './editor';
 import { TaskDetail, type DetailTab } from './details';
@@ -24,7 +24,12 @@ export default function App() {
   );
   const [connected, setConnected] = useState(true);
   const [loaded, setLoaded] = useState(false);
-  const [selected, setSelected] = useState<string>();
+  const [taskWindowId] = useState<string | undefined>(
+    () => new URLSearchParams(window.location.search).get('task') || undefined,
+  );
+  const [selected, setSelected] = useState<string | undefined>(() =>
+    new URLSearchParams(window.location.search).get('task') || undefined,
+  );
   const [creating, setCreating] = useState(false);
   const [tab, setTab] = useState<DetailTab>('overview');
   const [query, setQuery] = useState('');
@@ -41,9 +46,14 @@ export default function App() {
   const previousFocus = useRef<HTMLElement | null>(null);
   const projectsWrapRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
-  const selectedTask = board.tasks.find(task => task.id === selected);
-  const overlayOpen = creating || !!selectedTask;
+  const selectedTask = board.tasks.find(task => task.id === (taskWindowId || selected));
+  const overlayOpen = !taskWindowId && (creating || !!selectedTask);
   const activeProjectDir = board.lastProjectDir || board.projectDirs?.[0] || '';
+
+  useEffect(() => {
+    if (!taskWindowId) return;
+    document.title = selectedTask ? `${selectedTask.title} · Loom` : 'Loom · 任务详情';
+  }, [taskWindowId, selectedTask?.title]);
 
   useEffect(() => {
     if (!overlayOpen) return;
@@ -118,6 +128,7 @@ export default function App() {
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(''), 4000); return () => clearTimeout(timer); }, [toast]);
   useEffect(() => {
     function key(event: KeyboardEvent) {
+      if (taskWindowId) return;
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === ',') {
         event.preventDefault();
         setCreating(false);
@@ -163,7 +174,7 @@ export default function App() {
       window.removeEventListener('loom:open-settings', onOpenSettings);
       window.removeEventListener('loom:open-task', onOpenTask);
     };
-  }, [creating, selected, projectsOpen, contextMenu, view, refresh, refreshSettings, switchView]);
+  }, [creating, selected, projectsOpen, contextMenu, view, taskWindowId, refresh, refreshSettings, switchView]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -226,7 +237,27 @@ export default function App() {
   }
 
   function open(task: Task, target: DetailTab = 'overview') { setCreating(false); setSelected(task.id); setTab(target); }
-  function close() { setCreating(false); setSelected(undefined); }
+  function close() {
+    if (taskWindowId) {
+      void closeTaskWindow(taskWindowId)
+        .catch(() => undefined)
+        .finally(() => window.close());
+      return;
+    }
+    setCreating(false);
+    setSelected(undefined);
+  }
+  async function openTaskInNewWindow(task: Task) {
+    setContextMenu(undefined);
+    try {
+      const result = await openTaskWindow(task.id);
+      if (!result.opened) {
+        window.open(result.url || `/?task=${encodeURIComponent(task.id)}`, '_blank', 'noopener,noreferrer');
+      }
+    } catch (error) {
+      setToast((error as Error).message);
+    }
+  }
   async function run(task: Task) {
     setBusy(task.id);
     try { await post(`/tasks/${task.id}/run`, { projectDir: task.projectDir || activeProjectDir }); await refresh(); }
@@ -302,6 +333,52 @@ export default function App() {
   }
 
   const filtered = board.tasks.filter(task => [task.title, task.description, task.projectDir, ...task.output.map(file => file.name)].join('\n').toLowerCase().includes(query.toLowerCase()));
+
+  if (taskWindowId) {
+    return (
+      <div className="task-window-shell">
+        {!connected && (
+          <div className="connection-banner task-window-banner" role="alert">
+            本地服务暂时无法连接。任务数据保存在本机，服务恢复后会自动刷新。
+            <button className="text-button" onClick={() => void refresh()}>重试连接</button>
+          </div>
+        )}
+        {!loaded ? (
+          <div className="task-window-empty">
+            <LoaderCircle size={20} className="spin" />
+            <p>加载任务…</p>
+          </div>
+        ) : selectedTask ? (
+          <TaskDetail
+            key={selectedTask.id}
+            task={selectedTask}
+            now={now}
+            health={health}
+            defaultProjectDir={activeProjectDir}
+            projectDirs={board.projectDirs}
+            tab={tab}
+            setTab={setTab}
+            refresh={refresh}
+            notify={setToast}
+            close={close}
+          />
+        ) : (
+          <div className="task-window-empty">
+            <p>该任务不存在或已被删除</p>
+            <button type="button" className="button" onClick={close}>关闭窗口</button>
+          </div>
+        )}
+        {toast && (
+          <div className="toast" role="status">
+            <span>{toast}</span>
+            <button className="icon-button" aria-label="关闭提示" onClick={() => setToast('')}>
+              <X size={14} />
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return <div className="app-shell">
     <header className="app-header" style={{ '--wails-draggable': 'drag' } as React.CSSProperties}>
@@ -481,7 +558,7 @@ export default function App() {
         <div className="column-cards">{!loaded ? <div className="column-empty"><LoaderCircle size={20} className="spin" /><p>加载任务…</p></div> : tasks.length ? tasks.map(task => {
           const sessions = task.sessions.filter(session => session.kind === 'work');
           const taskProject = task.projectDir || activeProjectDir;
-          return <article className={`task-card ${dragging === task.id ? 'dragging' : ''} ${selected === task.id ? 'selected' : ''} ${task.archived ? 'is-archived' : ''}`} key={task.id} draggable={!busy && task.status !== 'done'} tabIndex={0} role="button" aria-label={`查看任务：${task.title}`} onClick={event => { if (event.ctrlKey || event.button !== 0) return; open(task); }} onContextMenu={event => { event.preventDefault(); event.stopPropagation(); const x = Math.min(event.clientX, window.innerWidth - 180); const y = Math.min(event.clientY, window.innerHeight - 60); setContextMenu({ task, x, y }); }} onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); open(task); } }} onDragStart={event => { setContextMenu(undefined); setDragging(task.id); event.dataTransfer.setData('text/plain', task.id); event.dataTransfer.effectAllowed = 'move'; }} onDragEnd={() => { setDragging(undefined); setOver(undefined); }}>
+          return <article className={`task-card ${dragging === task.id ? 'dragging' : ''} ${selected === task.id ? 'selected' : ''} ${task.archived ? 'is-archived' : ''}`} key={task.id} draggable={!busy && task.status !== 'done'} tabIndex={0} role="button" aria-label={`查看任务：${task.title}`} onClick={event => { if (event.ctrlKey || event.button !== 0) return; open(task); }} onContextMenu={event => { event.preventDefault(); event.stopPropagation(); const x = Math.min(event.clientX, window.innerWidth - 180); const y = Math.min(event.clientY, window.innerHeight - 96); setContextMenu({ task, x, y }); }} onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); open(task); } }} onDragStart={event => { setContextMenu(undefined); setDragging(task.id); event.dataTransfer.setData('text/plain', task.id); event.dataTransfer.effectAllowed = 'move'; }} onDragEnd={() => { setDragging(undefined); setOver(undefined); }}>
             <div className="card-topline"><span className="task-number">#{task.id.slice(0, 6)}</span>{task.status === 'done' && <span className={`card-status-tag ${task.archived ? 'archived' : task.archive.status === 'done' ? 'obsidian' : task.archive.status === 'error' ? 'error' : ''}`}>{task.archived ? '已归档' : task.archive.status === 'done' ? '已存笔记' : task.archive.status === 'running' ? '归档中' : task.archive.status === 'error' ? '归档失败' : '待归档'}</span>}<span className="card-type">{task.oneShot ? '一次性' : '持续交流'}</span><ArrowUpRight size={13} className="card-open" /></div><h3>{task.title}</h3>{task.description && <p className="card-description">{task.description.replace(/!\[.*?\]\(.*?\)/g, '[图片]').replace(/[#*`>]/g, '')}</p>}
             {taskProject && <div className="card-project" title={taskProject}><Folder size={12} /><span>{shortPath(taskProject)}</span></div>}
             <div className="card-sessions">{sessions.length ? sessions.map(session => <SessionRow compact key={session.id} session={session} now={now} onAttach={session.mode === 'tmux' && task.status !== 'done' ? () => void attach(task, session.id) : undefined} />) : <div className="unstarted"><ToolMark tool={task.tool} /><span>{toolLabels[task.tool]}</span><span className="mode-label">{task.mode}</span><span>尚未运行</span></div>}</div>
@@ -573,6 +650,15 @@ export default function App() {
         aria-label={`任务操作：${contextMenu.task.title}`}
         style={{ left: contextMenu.x, top: contextMenu.y }}
       >
+        <button
+          type="button"
+          role="menuitem"
+          className="task-context-menu-item"
+          onClick={() => void openTaskInNewWindow(contextMenu.task)}
+        >
+          <ExternalLink size={13} />
+          <span>在新窗口打开</span>
+        </button>
         <button
           type="button"
           role="menuitem"

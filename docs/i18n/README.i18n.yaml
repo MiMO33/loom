@@ -3,14 +3,14 @@
 # After editing either side, bring the other along and re-record with:
 #   npm run verify-translation-pairing -- --write docs/i18n/README.md
 /bilingual-documentation:
-  en: c58cbe569c12ca83
-  zh: 7bb9b49f756b199f
+  en: eda3e3fcd4818f49
+  zh: 52fa31f9ef98c569
 /bilingual-documentation/the-pairing-contract:
-  en: f35757900aff33d1
-  zh: 91289e1df55477b3
+  en: 36ff1ca8a668973d
+  zh: d9d1ff2eeeecdec4
 /bilingual-documentation/the-gate-verify-translation-pairing:
-  en: 9c0498af71d0068b
-  zh: 9e2e7893783f961f
+  en: 75de31b5e91bdcdd
+  zh: 5ccb24e791f82591
 /bilingual-documentation/scope-and-exclusions:
-  en: c2dab774d4361daa
-  zh: 7fcef98c9be9330d
+  en: e734a9dcd5f826d6
+  zh: 9ee84778dba9ede3

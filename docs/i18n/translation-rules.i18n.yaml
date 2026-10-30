@@ -3,14 +3,26 @@
 # After editing either side, bring the other along and re-record with:
 #   npm run verify-translation-pairing -- --write docs/i18n/translation-rules.md
 /translation-rules:
-  en: ac44f39d51c10b86
-  zh: c17f52500eb79f77
+  en: cdb28d579f8006ba
+  zh: 0c302770bcea13ba
 /translation-rules/faithfulness:
-  en: f7600af08c16b90e
-  zh: 1da62b30206630f4
+  en: 8ce28f619f598d6e
+  zh: 14b93962b46193d2
+/translation-rules/voice:
+  en: 53be06767294f5e6
+  zh: fd731c6aba25a611
 /translation-rules/structure-preservation:
-  en: 6a9a4969d07c4477
-  zh: abad9d207ef7137c
-/translation-rules/terminology-and-typography:
-  en: 78500e26082a3955
-  zh: 3c5f497a873acba8
+  en: ec68929bfa22ca1d
+  zh: 207289796e4454cb
+/translation-rules/terminology:
+  en: f99cf0e192e4a77f
+  zh: 0246377682a41f56
+/translation-rules/typography:
+  en: f80b5b382300a979
+  zh: 695d2b5625fecebc
+/translation-rules/quality-bar:
+  en: 89df827de5c61735
+  zh: d3c2f51e1ccab20b
+/translation-rules/references:
+  en: 31d651937c72a2c5
+  zh: 46c44ab8b4fcbaaf

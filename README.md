@@ -35,6 +35,7 @@ The default data directory is `~/.loom/` (existing `~/.agent-kanban/` data is mi
 4. Unchecking one-shot mode allows selecting tmux. When all worker sessions stop or wait for input, the task moves to waiting; when any session resumes running, it returns to doing.
 5. The details sidebar lets you append Agents, inspect artifacts and logs, send follow-up messages, and view the diff. Headless conversations resume with their explicit native session ID; attach restores a finished headless session into tmux and opens it in macOS Terminal.
 6. In waiting, click confirm completion, review the diff, and choose either "提交并完成" (commit and finish) or "提交并创建 PR" (commit and create PR). Tasks without a Git repository archive directly upon confirmation.
+7. The done column header offers a one-click "清除 (N)" (clear) button that removes all cards in the column after confirmation. Tasks not yet archived are archived to the note vault first on a best-effort basis; tasks that fail to delete are kept and reported in the toast.
 
 ### Tools and Hooks
 

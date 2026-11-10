@@ -35,6 +35,7 @@ make dev        # 开发模式运行
 4. 取消一次性任务后可选择 tmux。所有工作 session 停止或等待输入时，进入 waiting；任一 session 恢复运行时回到 doing。
 5. 详情侧栏可追加 Agent、查看产物与日志、发送消息、查看 diff。headless 对话使用明确的原生 session ID 恢复；attach 会将已结束的 headless session 恢复到 tmux 并在 macOS Terminal 中打开。
 6. waiting 中点击确认完成，检查 diff，然后选择「提交并完成」或「提交并创建 PR」。无 Git 仓库时直接确认归档。
+7. 已完成列标题栏提供「清除 (N)」一键清除按钮，确认后移除该列全部卡片。未归档的任务会先尽力归档到笔记库；删除失败的任务会保留并在提示中汇总。
 
 ### 工具与 Hook
 

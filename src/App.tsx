@@ -314,6 +314,37 @@ export default function App() {
     }
   }
 
+  async function clearDoneTasks(tasksToClear: Task[]) {
+    if (!tasksToClear.length) return;
+    const confirmed = await confirmAction(
+      `清除已完成区的 ${tasksToClear.length} 个任务？`,
+      '未归档的任务会先尝试归档到笔记库；清除后任务记录、运行日志与本地副本将被移除，且不可恢复。',
+      '全部清除',
+    );
+    if (!confirmed) return;
+
+    setBusy('clear-done');
+    const failed: string[] = [];
+    for (const task of tasksToClear) {
+      try {
+        if (!task.archived && task.archive.status !== 'done' && task.archive.status !== 'running') {
+          try {
+            await post(`/tasks/${task.id}/archive`);
+          } catch {
+            // 归档失败不阻塞清除
+          }
+        }
+        await removeTask(task.id);
+      } catch {
+        failed.push(task.title);
+      }
+    }
+    setSelected(current => (current && tasksToClear.some(task => task.id === current) ? undefined : current));
+    await refresh();
+    setBusy(undefined);
+    setToast(failed.length ? `已清除 ${tasksToClear.length - failed.length} 个任务，${failed.length} 个失败：${failed.join('、')}` : `已清除 ${tasksToClear.length} 个已完成任务`);
+  }
+
   async function deleteTask(task: Task) {
     setContextMenu(undefined);
     const confirmed = await confirmAction(
@@ -559,7 +590,7 @@ export default function App() {
       const archivedCount = column.status === 'done' ? columnTasks.filter(task => task.archived).length : 0;
       const tasks = column.status === 'done' && !showArchived ? columnTasks.filter(task => !task.archived) : columnTasks;
       return <section key={column.status} className={`board-column ${column.status} ${over === column.status ? 'drop-target' : ''}`} aria-label={column.title} onDragOver={event => { if (dragging) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setOver(column.status); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setOver(undefined); }} onDrop={event => { event.preventDefault(); const task = board.tasks.find(task => task.id === dragging); setDragging(undefined); setOver(undefined); if (task) void move(task, column.status); }}>
-        <div className="column-heading"><div><i /><h2>{column.status}</h2><span className="column-label">{column.title}</span><span className="column-count">{tasks.length}</span></div>{column.status === 'todo' && <button className="icon-button" aria-label="新建待办任务" onClick={() => { setCreating(true); setSelected(undefined); }}><Plus size={16} /></button>}{column.status === 'done' && (archivedCount > 0 || showArchived) && <button className={`done-filter-badge ${showArchived ? 'active' : ''}`} onClick={() => setShowArchived(!showArchived)}><Archive size={11} />{showArchived ? `隐藏已归档 (${archivedCount})` : `已归档 (${archivedCount})`}</button>}</div>
+        <div className="column-heading"><div><i /><h2>{column.status}</h2><span className="column-label">{column.title}</span><span className="column-count">{tasks.length}</span></div>{column.status === 'todo' && <button className="icon-button" aria-label="新建待办任务" onClick={() => { setCreating(true); setSelected(undefined); }}><Plus size={16} /></button>}{column.status === 'done' && (archivedCount > 0 || showArchived) && <button className={`done-filter-badge ${showArchived ? 'active' : ''}`} onClick={() => setShowArchived(!showArchived)}><Archive size={11} />{showArchived ? `隐藏已归档 (${archivedCount})` : `已归档 (${archivedCount})`}</button>}{column.status === 'done' && tasks.length > 0 && <button className="done-clear-button" disabled={!!busy} title={`清除已完成区的 ${tasks.length} 个任务`} onClick={() => void clearDoneTasks(tasks)}>{busy === 'clear-done' ? <LoaderCircle size={11} className="spin" /> : <Trash2 size={11} />}清除 ({tasks.length})</button>}</div>
         <div className="column-cards">{!loaded ? <div className="column-empty"><LoaderCircle size={20} className="spin" /><p>加载任务…</p></div> : tasks.length ? tasks.map(task => {
           const sessions = task.sessions.filter(session => session.kind === 'work');
           const taskProject = task.projectDir || activeProjectDir;

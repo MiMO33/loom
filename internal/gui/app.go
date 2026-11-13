@@ -331,10 +331,15 @@ func (h *host) makeMain() *application.WebviewWindow {
 
 func CombinedHandler(apiHandler http.Handler) http.Handler {
 	sub := staticFS()
-	fileServer := http.FileServer(http.FS(sub))
+	fileServer := application.AssetFileServerFS(sub)
+	devProxy := os.Getenv("FRONTEND_DEVSERVER_URL") != ""
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api" {
 			apiHandler.ServeHTTP(w, r)
+			return
+		}
+		if devProxy {
+			fileServer.ServeHTTP(w, r)
 			return
 		}
 		cleanPath := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")

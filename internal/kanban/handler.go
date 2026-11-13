@@ -611,7 +611,12 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 
 		r.Body = http.MaxBytesReader(w, r.Body, 20*20*1024*1024+1024*1024)
 		if err := r.ParseMultipartForm(32 << 20); err != nil {
-			writeErr(w, Fail("上传失败：最多 20 个文件，每个不超过 20 MB。", http.StatusBadRequest))
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				writeErr(w, Fail("上传失败：最多 20 个文件，每个不超过 20 MB。", http.StatusBadRequest))
+				return
+			}
+			writeErr(w, Fail("上传失败："+err.Error(), http.StatusBadRequest))
 			return
 		}
 		fhs := r.MultipartForm.File["files"]

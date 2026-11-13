@@ -46,8 +46,14 @@ test: ui internal/gui/tray.png
 	npm run verify-translation-pairing
 	$(GO) vet ./... && $(GO) test ./...
 
-dev: ui internal/gui/tray.png
-	@$(GO) build -tags dev -o loom-dev . && ./loom-dev
+VITE_PORT ?= 9245
+
+dev: internal/gui/tray.png
+	@$(GO) build -tags dev -o loom-dev .
+	@CI=true ./node_modules/.bin/vite --port $(VITE_PORT) & \
+		vite_pid=$$!; \
+		trap 'kill $$vite_pid 2>/dev/null; wait $$vite_pid 2>/dev/null' EXIT INT TERM; \
+		FRONTEND_DEVSERVER_URL=http://127.0.0.1:$(VITE_PORT) ./loom-dev
 
 clean:
 	rm -rf loom loom-dev loom.app dist dist-server

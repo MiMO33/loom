@@ -416,7 +416,10 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 		}
 		title := strings.TrimSpace(in.Title)
 		if title == "" {
-			writeErr(w, Fail("请输入任务名", http.StatusBadRequest))
+			title = TitleFromDescription(in.Description)
+		}
+		if title == "" {
+			writeErr(w, Fail("请输入任务名或需求内容", http.StatusBadRequest))
 			return
 		}
 		if len([]rune(title)) > 200 || len(in.Description) > 200000 {
@@ -461,15 +464,6 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 			return
 		}
 		var patch PatchInput
-		if v, ok := raw["title"]; ok {
-			var s string
-			if json.Unmarshal(v, &s) != nil || strings.TrimSpace(s) == "" || len([]rune(strings.TrimSpace(s))) > 200 {
-				writeErr(w, Fail("请输入任务名", http.StatusBadRequest))
-				return
-			}
-			s = strings.TrimSpace(s)
-			patch.Title = &s
-		}
 		if v, ok := raw["description"]; ok {
 			var s string
 			if json.Unmarshal(v, &s) != nil || len(s) > 200000 {
@@ -477,6 +471,28 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 				return
 			}
 			patch.Description = &s
+		}
+		if v, ok := raw["title"]; ok {
+			var s string
+			if json.Unmarshal(v, &s) != nil || len([]rune(strings.TrimSpace(s))) > 200 {
+				writeErr(w, Fail("任务名无效", http.StatusBadRequest))
+				return
+			}
+			s = strings.TrimSpace(s)
+
+			// 标题留空时从本次提交的正文 (未提交则用已有正文) 生成.
+			if s == "" {
+				description := task.Description
+				if patch.Description != nil {
+					description = *patch.Description
+				}
+				s = TitleFromDescription(description)
+			}
+			if s == "" {
+				writeErr(w, Fail("请输入任务名或需求内容", http.StatusBadRequest))
+				return
+			}
+			patch.Title = &s
 		}
 		if v, ok := raw["tool"]; ok {
 			var t Tool

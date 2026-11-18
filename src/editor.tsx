@@ -147,8 +147,9 @@ export function TaskEditor({
 
   async function save(run: boolean) {
     setError('');
-    if (!draft.title.trim()) {
-      setError('请输入任务名。');
+    // 标题可留空, 由后端从需求正文生成; 两者都为空时无法得到标题.
+    if (!draft.title.trim() && !draft.description.trim()) {
+      setError('请输入任务名或需求内容。');
       return;
     }
     const effectiveProjectDir = draft.projectDir.trim() || defaultProjectDir || recentDirs[0] || '';
@@ -458,7 +459,7 @@ export function TaskEditor({
               autoFocus={!task}
               className="editor-document-title"
               maxLength={200}
-              placeholder="输入任务标题…"
+              placeholder="输入任务标题…（留空则从需求生成）"
               value={draft.title}
               onChange={event => patch({ title: event.target.value })}
               disabled={busy}
@@ -482,13 +483,11 @@ export function TaskEditor({
           {!archiveOnly && (
             <>
               <label className="field">
-                <span>
-                  任务名 <b>*</b>
-                </span>
+                <span>任务名</span>
                 <input
                   autoFocus={!task}
                   maxLength={200}
-                  placeholder="输入任务标题…"
+                  placeholder="输入任务标题…（留空则从需求生成）"
                   value={draft.title}
                   onChange={event => patch({ title: event.target.value })}
                   disabled={busy}

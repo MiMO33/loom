@@ -596,7 +596,50 @@ export default function App() {
       const archivedCount = column.status === 'done' ? columnTasks.filter(task => task.archived).length : 0;
       const tasks = column.status === 'done' && !showArchived ? columnTasks.filter(task => !task.archived) : columnTasks;
       return <section key={column.status} className={`board-column ${column.status} ${over === column.status ? 'drop-target' : ''}`} aria-label={column.title} onDragOver={event => { if (dragging) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setOver(column.status); } }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setOver(undefined); }} onDrop={event => { event.preventDefault(); const task = board.tasks.find(task => task.id === dragging); setDragging(undefined); setOver(undefined); if (task) void move(task, column.status); }}>
-        <div className="column-heading"><div><i /><h2>{column.status}</h2><span className="column-label">{column.title}</span><span className="column-count">{tasks.length}</span></div>{column.status === 'todo' && <button className="icon-button" aria-label="新建待办任务" onClick={() => { setCreating(true); setSelected(undefined); }}><Plus size={16} /></button>}{column.status === 'done' && (archivedCount > 0 || showArchived) && <button className={`done-filter-badge ${showArchived ? 'active' : ''}`} onClick={() => setShowArchived(!showArchived)}><Archive size={11} />{showArchived ? `隐藏已归档 (${archivedCount})` : `已归档 (${archivedCount})`}</button>}{column.status === 'done' && tasks.length > 0 && <button className="done-clear-button" disabled={!!busy} title={`清除已完成区的 ${tasks.length} 个任务`} onClick={() => void clearDoneTasks(tasks)}>{busy === 'clear-done' ? <LoaderCircle size={11} className="spin" /> : <Trash2 size={11} />}清除 ({tasks.length})</button>}</div>
+        <div className="column-heading">
+          <div className="column-title">
+            <i />
+            <h2>{column.status}</h2>
+            <span className="column-label">{column.title}</span>
+            <span className="column-count">{tasks.length}</span>
+          </div>
+          {(column.status === 'todo' || (column.status === 'done' && (archivedCount > 0 || showArchived || tasks.length > 0))) && (
+            <div className="column-actions">
+              {column.status === 'todo' && (
+                <button className="icon-button" aria-label="新建待办任务" onClick={() => { setCreating(true); setSelected(undefined); }}>
+                  <Plus size={16} />
+                </button>
+              )}
+              {column.status === 'done' && (archivedCount > 0 || showArchived) && (
+                <button
+                  type="button"
+                  className={`done-filter-badge ${showArchived ? 'active' : ''}`}
+                  aria-pressed={showArchived}
+                  title={showArchived ? `隐藏已归档任务（${archivedCount}）` : `显示已归档任务（${archivedCount}）`}
+                  aria-label={showArchived ? `隐藏已归档任务（${archivedCount}）` : `显示已归档任务（${archivedCount}）`}
+                  onClick={() => setShowArchived(!showArchived)}
+                >
+                  <Archive size={11.5} />
+                  <span>归档</span>
+                  <span className="column-action-count">{archivedCount}</span>
+                </button>
+              )}
+              {column.status === 'done' && tasks.length > 0 && (
+                <button
+                  type="button"
+                  className="done-clear-button"
+                  disabled={!!busy}
+                  title={`清除已完成区的 ${tasks.length} 个任务`}
+                  aria-label={`清除已完成区的 ${tasks.length} 个任务`}
+                  onClick={() => void clearDoneTasks(tasks)}
+                >
+                  {busy === 'clear-done' ? <LoaderCircle size={11.5} className="spin" /> : <Trash2 size={11.5} />}
+                  <span>清除</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
         <div className="column-cards">{!loaded ? <div className="column-empty"><LoaderCircle size={20} className="spin" /><p>加载任务…</p></div> : tasks.length ? tasks.map(task => {
           const sessions = task.sessions.filter(session => session.kind === 'work');
           const taskProject = task.projectDir || activeProjectDir;

@@ -41,6 +41,12 @@ func OwnWindow(next http.Handler) http.Handler {
 	})
 }
 
+// IsOwnWindow reports whether r was marked by OwnWindow.
+func IsOwnWindow(ctx context.Context) bool {
+	ok, _ := ctx.Value(ownWindowKey{}).(bool)
+	return ok
+}
+
 var loopbackHostRe = regexp.MustCompile(`^(127\.0\.0\.1|localhost|wails\.localhost)(:\d+)?$`)
 var safeExtRe = regexp.MustCompile(`[^.a-zA-Z0-9]`)
 

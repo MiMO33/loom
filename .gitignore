@@ -2,6 +2,9 @@ node_modules/
 .tooling/
 loom
 loom-dev
+loom-dev.new
+loom-dev-backend
+loom-dev-backend.new
 loom.app/
 dist/
 dist-server/

@@ -49,11 +49,7 @@ test: ui internal/gui/tray.png
 VITE_PORT ?= 9245
 
 dev: internal/gui/tray.png
-	@$(GO) build -tags dev -o loom-dev .
-	@CI=true ./node_modules/.bin/vite --port $(VITE_PORT) & \
-		vite_pid=$$!; \
-		trap 'kill $$vite_pid 2>/dev/null; wait $$vite_pid 2>/dev/null' EXIT INT TERM; \
-		FRONTEND_DEVSERVER_URL=http://127.0.0.1:$(VITE_PORT) ./loom-dev
+	@GO="$(GO)" VITE_PORT="$(VITE_PORT)" node scripts/dev.ts
 
 clean:
-	rm -rf loom loom-dev loom.app dist dist-server
+	rm -rf loom loom-dev loom-dev.new loom-dev-backend loom-dev-backend.new loom.app dist dist-server

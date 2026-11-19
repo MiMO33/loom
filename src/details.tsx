@@ -156,15 +156,16 @@ export function TaskDetail({
     }
 
     void load();
-    if (task.status === 'doing' || session.status === 'running') {
-      const interval = setInterval(() => void load(), 2000);
-      return () => {
-        cancelled = true;
-        clearInterval(interval);
-      };
-    }
+    const onDevReload = () => void load();
+    window.addEventListener('loom:dev-reload', onDevReload);
+    const interval =
+      task.status === 'doing' || session.status === 'running'
+        ? setInterval(() => void load(), 2000)
+        : undefined;
     return () => {
       cancelled = true;
+      window.removeEventListener('loom:dev-reload', onDevReload);
+      if (interval) clearInterval(interval);
     };
   }, [task.status, task.id, session?.id, session?.status]);
 

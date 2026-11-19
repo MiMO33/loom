@@ -128,9 +128,15 @@ export default function App() {
     void refreshSettings();
     const poll = setInterval(() => void refresh(), 1800);
     const timer = setInterval(() => setNow(Date.now()), 1000);
+    const onDevReload = () => {
+      void refresh();
+      void refreshSettings();
+    };
+    window.addEventListener('loom:dev-reload', onDevReload);
     return () => {
       clearInterval(poll);
       clearInterval(timer);
+      window.removeEventListener('loom:dev-reload', onDevReload);
     };
   }, [refresh, refreshHealth, refreshSettings]);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(''), 4000); return () => clearTimeout(timer); }, [toast]);

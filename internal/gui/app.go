@@ -44,15 +44,39 @@ func appIconFor() []byte {
 }
 
 type host struct {
-	app      *application.App
-	main     *application.WebviewWindow
-	taskWins map[string]*application.WebviewWindow
-	tray     *application.SystemTray
-	manager  *kanban.Manager
-	notifier *notifier
-	closing  atomic.Bool
-	ready    chan struct{}
-	once     sync.Once
+	app            *application.App
+	main           *application.WebviewWindow
+	taskWins       map[string]*application.WebviewWindow
+	tray           *application.SystemTray
+	manager        *kanban.Manager
+	notifier       *notifier
+	closing        atomic.Bool
+	ready          chan struct{}
+	once           sync.Once
+	settingsMu     sync.RWMutex
+	cachedSettings *kanban.Settings
+}
+
+func (h *host) currentSettings() kanban.Settings {
+	if h.manager != nil {
+		h.manager.Lock()
+		s := h.manager.Store.Data.Settings.Normalized()
+		h.manager.Unlock()
+		return s
+	}
+	h.settingsMu.RLock()
+	defer h.settingsMu.RUnlock()
+	if h.cachedSettings != nil {
+		return *h.cachedSettings
+	}
+	return (kanban.Settings{}).Normalized()
+}
+
+func (h *host) setCachedSettings(s kanban.Settings) {
+	norm := s.Normalized()
+	h.settingsMu.Lock()
+	h.cachedSettings = &norm
+	h.settingsMu.Unlock()
 }
 
 func (h *host) whenReady(fn func()) {
@@ -125,12 +149,7 @@ func (h *host) hideMain() {
 }
 
 func (h *host) syncDock(shown bool) {
-	if h.manager == nil {
-		return
-	}
-	h.manager.Lock()
-	dockMode := h.manager.Store.Data.Settings.Normalized().Dock
-	h.manager.Unlock()
+	dockMode := h.currentSettings().Dock
 	full := application.InvokeSyncWithResult(func() bool {
 		if h.main != nil && h.main.IsFullscreen() {
 			return true
@@ -148,6 +167,7 @@ func (h *host) syncDock(shown bool) {
 
 func (h *host) ApplySettings(s kanban.Settings) {
 	s = s.Normalized()
+	h.setCachedSettings(s)
 	setWindowZoom(h.main, s.TextSize)
 	for _, w := range application.InvokeSyncWithResult(func() []*application.WebviewWindow {
 		wins := make([]*application.WebviewWindow, 0, len(h.taskWins))
@@ -214,15 +234,9 @@ func (h *host) OpenTaskWindow(taskID, title string) error {
 	} else {
 		winTitle = winTitle + " · Loom"
 	}
-	textSize := 100
-	theme := "system"
-	if h.manager != nil {
-		h.manager.Lock()
-		s := h.manager.Store.Data.Settings.Normalized()
-		textSize = s.TextSize
-		theme = s.Theme
-		h.manager.Unlock()
-	}
+	initCur := h.currentSettings()
+	textSize := initCur.TextSize
+	theme := initCur.Theme
 	application.InvokeSync(func() {
 		if h.taskWins == nil {
 			h.taskWins = make(map[string]*application.WebviewWindow)
@@ -383,6 +397,10 @@ func listenLoopback() (net.Listener, int, error) {
 
 // Run starts the macOS desktop application (Wails v3 window + menu bar tray + local hook server).
 func Run(version string, showMain bool) error {
+	if devRole() == "backend" {
+		return runDevBackend(version)
+	}
+
 	dataDir := kanban.DefaultDataDir()
 	if runningAlready(dataDir) {
 		return nil
@@ -395,15 +413,22 @@ func Run(version string, showMain bool) error {
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 	cwd, _ := os.Getwd()
 
-	manager, err := kanban.NewManager(kanban.ManagerOptions{
-		AppRoot: cwd,
-		DataDir: dataDir,
-		URL:     baseURL,
-		Version: version,
-	})
-	if err != nil {
-		_ = ln.Close()
-		return err
+	var manager *kanban.Manager
+	var apiHandler http.Handler
+	shellMode := devRole() == "shell"
+	if shellMode {
+		apiHandler = devShellAPIProxy()
+	} else {
+		manager, err = kanban.NewManager(kanban.ManagerOptions{
+			AppRoot: cwd,
+			DataDir: dataDir,
+			URL:     baseURL,
+			Version: version,
+		})
+		if err != nil {
+			_ = ln.Close()
+			return err
+		}
 	}
 
 	h := &host{
@@ -411,18 +436,26 @@ func Run(version string, showMain bool) error {
 		ready:   make(chan struct{}),
 	}
 	h.notifier = &notifier{h: h}
-	manager.OnTaskEnd = func(ev kanban.TaskNotifyEvent) {
-		h.whenReady(func() {
-			h.notifier.sendTaskEnd(ev)
-		})
+	if manager != nil {
+		manager.OnTaskEnd = func(ev kanban.TaskNotifyEvent) {
+			h.whenReady(func() {
+				h.notifier.sendTaskEnd(ev)
+			})
+		}
+		apiHandler = kanban.NewAPIHandler(manager, h)
 	}
 
-	handler := CombinedHandler(kanban.NewAPIHandler(manager, h))
+	handler := CombinedHandler(apiHandler)
 	httpSrv := &http.Server{Handler: handler}
 	go func() {
 		_ = httpSrv.Serve(ln)
 	}()
-	manager.Start()
+	if manager != nil {
+		manager.Start()
+	}
+	if shellMode {
+		startDevControl(h, baseURL)
+	}
 
 	h.app = application.New(application.Options{
 		Name:        "Loom",
@@ -431,7 +464,9 @@ func Run(version string, showMain bool) error {
 		Assets:      application.AssetOptions{Handler: kanban.OwnWindow(handler)},
 		Mac:         application.MacOptions{ActivationPolicy: application.ActivationPolicyRegular},
 		OnShutdown: func() {
-			manager.Close()
+			if manager != nil {
+				manager.Close()
+			}
 			_ = httpSrv.Close()
 		},
 		ErrorHandler: func(err error) {
@@ -476,17 +511,26 @@ func Run(version string, showMain bool) error {
 		defer ticker.Stop()
 		lastLabel := ""
 		for range ticker.C {
-			manager.Lock()
 			doing, waiting := 0, 0
-			for _, t := range manager.Store.Data.Tasks {
-				switch t.Status {
-				case kanban.StatusDoing:
-					doing++
-				case kanban.StatusWaiting:
-					waiting++
+			if manager != nil {
+				manager.Lock()
+				for _, t := range manager.Store.Data.Tasks {
+					switch t.Status {
+					case kanban.StatusDoing:
+						doing++
+					case kanban.StatusWaiting:
+						waiting++
+					}
 				}
+				manager.Unlock()
+			} else if d, w, s, ok := devBoardSummary(); ok {
+				doing, waiting = d, w
+				if s != nil {
+					h.setCachedSettings(*s)
+				}
+			} else {
+				continue
 			}
-			manager.Unlock()
 			label := "状态：空闲"
 			if doing > 0 || waiting > 0 {
 				label = fmt.Sprintf("执行中 %d · 待确认 %d", doing, waiting)
@@ -504,9 +548,17 @@ func Run(version string, showMain bool) error {
 
 	h.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		plainTitlebar(h.main)
-		manager.Lock()
-		initSettings := manager.Store.Data.Settings.Normalized()
-		manager.Unlock()
+		var initSettings kanban.Settings
+		if manager != nil {
+			manager.Lock()
+			initSettings = manager.Store.Data.Settings.Normalized()
+			manager.Unlock()
+		} else if _, _, s, ok := devBoardSummary(); ok && s != nil {
+			initSettings = *s
+			h.setCachedSettings(initSettings)
+		} else {
+			initSettings = h.currentSettings()
+		}
 		setWindowZoom(h.main, initSettings.TextSize)
 		h.syncDock(showMain)
 		h.once.Do(func() { close(h.ready) })

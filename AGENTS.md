@@ -31,3 +31,8 @@ npm run verify-translation-pairing  # 校验全仓中英双语 Markdown 配对�
 
 - 除 [scripts/translation-pairing.manifest.json](scripts/translation-pairing.manifest.json) 明确排除的文件外，根目录 `README.md` 及 `docs/**` 下的所有文档均须按 [docs/i18n/README.md](docs/i18n/README.md) 维护同目录三元组：`foo.md`（英文）、`foo.zh.md`（简体中文）、`foo.i18n.yaml`（章节一致性哈希）。
 - 修改任一语言文档时，必须在同一次改动中参考 [docs/i18n/terminology.md](docs/i18n/terminology.md) 与 [docs/i18n/translation-rules.md](docs/i18n/translation-rules.md) 同步更新另一侧，并运行 `npm run verify-translation-pairing -- --write <path>` 重新记录 `.i18n.yaml` 后再执行 `npm run verify-translation-pairing` 验证通过。
+
+## 提交流程
+
+- 每次完成代码或文档改动并通过对应验证（如 `make test`）后，直接按 `git` skill 规范整理改动并执行本地 `commit`；推送（`push`）仅在用户明确要求时执行。
+

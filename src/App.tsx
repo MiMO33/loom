@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Archive, ArchiveRestore, ArrowUpRight, Check, ChevronDown, ExternalLink, FileText, Folder, FolderOpen, GitBranch, LoaderCircle, MessageSquare, Play, Plus, RefreshCw, Search, Settings as SettingsIcon, Terminal, Trash2, X } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowUpRight, Check, ChevronsUpDown, ExternalLink, FileText, Folder, FolderOpen, GitBranch, LoaderCircle, MessageSquare, Play, Plus, RefreshCw, Search, Settings as SettingsIcon, Terminal, Trash2, X } from 'lucide-react';
 import type { Board, Health, SettingsView, Task, TaskStatus } from '../shared/types';
 import { toolLabels } from '../shared/types';
 import { api, applyThemeAndZoom, chooseFolder, closeTaskWindow, confirmAction, copyText, date, openFolder, openTaskWindow, post, removeProject, removeTask, selectProject, setTaskArchived, shortPath } from './api';
@@ -424,48 +424,36 @@ export default function App() {
 
   return <div className="app-shell">
     <header className="app-header" style={{ '--wails-draggable': 'drag' } as React.CSSProperties}>
-      <div className="brand">
-        <img className="brand-logo" src="/logo.png" alt="" aria-hidden="true" draggable={false} />
-        <h1>Loom</h1>
-      </div>
-      <nav className="header-nav" aria-label="主视图切换" style={{ '--wails-draggable': 'no-drag' } as React.CSSProperties}>
-        <button
-          type="button"
-          className={view === 'board' ? 'on' : ''}
-          aria-current={view === 'board' ? 'page' : undefined}
-          onClick={() => switchView('board')}
+      <div className="header-left">
+        <div className="brand">
+          <img className="brand-logo" src="/logo.png" alt="" aria-hidden="true" draggable={false} />
+          <h1>Loom</h1>
+        </div>
+        <span className="header-divider" aria-hidden="true" />
+        <div
+          className="environment-wrap project-switcher"
+          ref={projectsWrapRef}
+          style={{ '--wails-draggable': 'no-drag' } as React.CSSProperties}
         >
-          看板
-        </button>
-        <button
-          type="button"
-          className={view === 'settings' ? 'on' : ''}
-          aria-current={view === 'settings' ? 'page' : undefined}
-          onClick={() => {
-            void refreshSettings();
-            switchView('settings');
-          }}
-        >
-          设置
-        </button>
-      </nav>
-      <div className="header-actions" style={{ '--wails-draggable': 'no-drag' } as React.CSSProperties}>
-        {view === 'board' && (
-          <label className="search-field"><Search size={13} /><input aria-label="搜索任务" placeholder="搜索任务…" value={query} onChange={event => setQuery(event.target.value)} />{query && <button className="icon-button" aria-label="清空搜索" onClick={() => setQuery('')}><X size={12} /></button>}</label>
-        )}
-        <div className="environment-wrap" ref={projectsWrapRef}>
           <button
-            className="environment-button"
+            type="button"
+            className={`project-trigger ${projectsOpen ? 'open' : ''} ${!activeProjectDir ? 'is-empty' : ''}`}
             onClick={() => setProjectsOpen(!projectsOpen)}
             aria-expanded={projectsOpen}
-            title={activeProjectDir || '管理项目目录'}
+            aria-haspopup="dialog"
+            aria-label={activeProjectDir ? `当前项目：${shortPath(activeProjectDir)}，点击切换项目` : '选择或添加项目目录'}
+            title={activeProjectDir || '选择或添加项目目录'}
           >
-            <Folder size={13} />
-            <span className="project-trigger-label">{activeProjectDir ? shortPath(activeProjectDir) : '项目目录'}</span>
-            <ChevronDown size={11} />
+            <span className="project-trigger-icon" aria-hidden="true">
+              <Folder size={13} />
+            </span>
+            <span className="project-trigger-label">
+              {activeProjectDir ? shortPath(activeProjectDir) : '选择项目'}
+            </span>
+            <ChevronsUpDown size={13} className="project-trigger-caret" aria-hidden="true" />
           </button>
           {projectsOpen && (
-            <div className="environment-panel project-panel">
+            <div className="environment-panel project-panel" role="dialog" aria-label="切换或管理项目目录">
               <div className="section-heading first">
                 <h3>项目目录</h3>
                 <button
@@ -474,7 +462,10 @@ export default function App() {
                   onClick={() =>
                     void chooseFolder('选择项目目录')
                       .then(dir => {
-                        if (dir) void pickProject(dir);
+                        if (dir) {
+                          void pickProject(dir);
+                          setProjectsOpen(false);
+                        }
                       })
                       .catch(error => setToast((error as Error).message))
                   }
@@ -510,7 +501,10 @@ export default function App() {
                           type="button"
                           className="project-dir-main"
                           title={dir}
-                          onClick={() => void pickProject(dir)}
+                          onClick={() => {
+                            void pickProject(dir);
+                            setProjectsOpen(false);
+                          }}
                         >
                           <Folder size={13} />
                           <div className="project-dir-text">
@@ -554,6 +548,32 @@ export default function App() {
             </div>
           )}
         </div>
+      </div>
+      <nav className="header-nav" aria-label="主视图切换" style={{ '--wails-draggable': 'no-drag' } as React.CSSProperties}>
+        <button
+          type="button"
+          className={view === 'board' ? 'on' : ''}
+          aria-current={view === 'board' ? 'page' : undefined}
+          onClick={() => switchView('board')}
+        >
+          看板
+        </button>
+        <button
+          type="button"
+          className={view === 'settings' ? 'on' : ''}
+          aria-current={view === 'settings' ? 'page' : undefined}
+          onClick={() => {
+            void refreshSettings();
+            switchView('settings');
+          }}
+        >
+          设置
+        </button>
+      </nav>
+      <div className="header-actions" style={{ '--wails-draggable': 'no-drag' } as React.CSSProperties}>
+        {view === 'board' && (
+          <label className="search-field"><Search size={13} /><input aria-label="搜索任务" placeholder="搜索任务…" value={query} onChange={event => setQuery(event.target.value)} />{query && <button className="icon-button" aria-label="清空搜索" onClick={() => setQuery('')}><X size={12} /></button>}</label>
+        )}
         <button
           type="button"
           id="prefs"

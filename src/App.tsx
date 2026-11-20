@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowUpRight, Check, ChevronsUpDown, ExternalLink, FileText, Folder, FolderOpen, GitBranch, LoaderCircle, MessageSquare, Play, Plus, RefreshCw, Search, Settings as SettingsIcon, Terminal, Trash2, X } from 'lucide-react';
 import type { Board, Health, SettingsView, Task, TaskStatus } from '../shared/types';
 import { toolLabels } from '../shared/types';
-import { api, applyThemeAndZoom, chooseFolder, closeTaskWindow, confirmAction, copyText, date, openFolder, openTaskWindow, post, removeProject, removeTask, selectProject, setTaskArchived, shortPath } from './api';
+import { api, applyThemeAndZoom, chooseFolder, closeTaskWindow, confirmAction, copyText, date, openTaskWindow, post, removeProject, removeTask, selectProject, setTaskArchived, shortPath } from './api';
 import { SessionRow, ToolMark } from './components';
 import { TaskEditor } from './editor';
 import { TaskDetail } from './details';
@@ -15,6 +15,17 @@ function cleanPreview(text?: string): string {
     .replace(/[#*`>~]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function splitProjectDir(dir: string): { name: string; parent: string } {
+  const normalized = dir.replace(/\/+$/, '');
+  if (!normalized) return { name: dir || '项目目录', parent: '' };
+  const idx = normalized.lastIndexOf('/');
+  if (idx < 0) return { name: normalized, parent: '' };
+  return {
+    name: normalized.slice(idx + 1) || normalized,
+    parent: normalized.slice(0, idx) || '/',
+  };
 }
 
 const columns: { status: TaskStatus; title: string; empty: string }[] = [
@@ -44,7 +55,6 @@ export default function App() {
   const [now, setNow] = useState(Date.now());
   const [toast, setToast] = useState('');
   const [projectsOpen, setProjectsOpen] = useState(false);
-  const [projectInput, setProjectInput] = useState('');
   const [dragging, setDragging] = useState<string>();
   const [over, setOver] = useState<TaskStatus>();
   const [busy, setBusy] = useState<string>();
@@ -224,7 +234,6 @@ export default function App() {
     try {
       const res = await selectProject(trimmed);
       setBoard(current => ({ ...current, lastProjectDir: res.lastProjectDir, projectDirs: res.projectDirs }));
-      setProjectInput('');
       await refresh();
     } catch (error) {
       setToast((error as Error).message);
@@ -236,14 +245,6 @@ export default function App() {
       const res = await removeProject(dir);
       setBoard(current => ({ ...current, lastProjectDir: res.lastProjectDir, projectDirs: res.projectDirs }));
       await refresh();
-    } catch (error) {
-      setToast((error as Error).message);
-    }
-  }
-
-  async function openProjectInFinder(dir: string) {
-    try {
-      await openFolder(dir);
     } catch (error) {
       setToast((error as Error).message);
     }
@@ -453,9 +454,9 @@ export default function App() {
             <ChevronsUpDown size={13} className="project-trigger-caret" aria-hidden="true" />
           </button>
           {projectsOpen && (
-            <div className="environment-panel project-panel" role="dialog" aria-label="切换或管理项目目录">
+            <div className="environment-panel project-panel" role="dialog" aria-label="切换项目目录">
               <div className="section-heading first">
-                <h3>项目目录</h3>
+                <h3>切换项目</h3>
                 <button
                   type="button"
                   className="text-button"
@@ -474,76 +475,35 @@ export default function App() {
                   选择文件夹…
                 </button>
               </div>
-              <form
-                className="project-add-form"
-                onSubmit={event => {
-                  event.preventDefault();
-                  void pickProject(projectInput);
-                }}
-              >
-                <input
-                  aria-label="输入项目目录路径"
-                  placeholder="输入路径，如 ~/code/my-project"
-                  value={projectInput}
-                  onChange={event => setProjectInput(event.target.value)}
-                />
-                <button type="submit" className="button small" disabled={!projectInput.trim()}>
-                  添加
-                </button>
-              </form>
               {board.projectDirs && board.projectDirs.length > 0 ? (
                 <div className="project-dir-list" role="list" aria-label="常用项目目录">
                   {board.projectDirs.map(dir => {
                     const active = activeProjectDir === dir;
+                    const { name, parent } = splitProjectDir(dir);
                     return (
-                      <div key={dir} role="listitem" className={`project-dir-row ${active ? 'active' : ''}`}>
-                        <button
-                          type="button"
-                          className="project-dir-main"
-                          title={dir}
-                          onClick={() => {
-                            void pickProject(dir);
-                            setProjectsOpen(false);
-                          }}
-                        >
-                          <Folder size={13} />
-                          <div className="project-dir-text">
-                            <strong>{shortPath(dir)}</strong>
-                            <small>{dir}</small>
-                          </div>
-                          {active && <Check size={13} className="project-dir-check" />}
-                        </button>
-                        <div className="project-dir-actions">
-                          <button
-                            type="button"
-                            className="icon-button"
-                            title="在 Finder 中打开"
-                            aria-label={`在 Finder 中打开 ${dir}`}
-                            onClick={() => void openProjectInFinder(dir)}
-                          >
-                            <ExternalLink size={12} />
-                          </button>
-                          <button
-                            type="button"
-                            className="icon-button"
-                            title="移除目录"
-                            aria-label={`移除 ${dir}`}
-                            onClick={() => void deleteProject(dir)}
-                          >
-                            <X size={12} />
-                          </button>
+                      <button
+                        key={dir}
+                        type="button"
+                        role="listitem"
+                        className={`project-dir-row ${active ? 'active' : ''}`}
+                        title={dir}
+                        onClick={() => {
+                          void pickProject(dir);
+                          setProjectsOpen(false);
+                        }}
+                      >
+                        <Folder size={13} />
+                        <div className="project-dir-text">
+                          <strong>{name}</strong>
+                          {parent && <small>{parent}</small>}
                         </div>
-                      </div>
+                        {active && <Check size={13} className="project-dir-check" />}
+                      </button>
                     );
                   })}
                 </div>
               ) : (
-                <p className="muted project-empty">暂未设置项目目录，请选择或添加本地项目路径。</p>
-              )}
-              {health?.dataDir && (
-                <div className="health-storage">
-                  <code>{health.dataDir}</code>
-                </div>
+                <p className="muted project-empty">暂未添加项目，点击右上角选择本地项目目录。</p>
               )}
             </div>
           )}

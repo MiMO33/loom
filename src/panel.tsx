@@ -8,8 +8,8 @@ import { getMailBadge, latestAssistantMessage } from './mail';
 
 type PanelTab = 'inbox' | 'board' | 'preview';
 
-const PREVIEW_HUB_URL = 'http://127.0.0.1:9000';
-const PANEL_PREVIEW_HEIGHT = 460;
+const PREVIEW_HUB_ORIGIN = 'http://127.0.0.1:9000';
+const PANEL_PREVIEW_FALLBACK_HEIGHT = 280;
 
 const STATUS_GROUPS: { status: TaskStatus; label: string }[] = [
   { status: 'doing', label: '执行中' },
@@ -50,6 +50,7 @@ export function TrayPanel() {
   const [spinning, setSpinning] = useState(false);
   const [busyTaskId, setBusyTaskId] = useState<string>();
   const [previewKey, setPreviewKey] = useState(0);
+  const [previewContentHeight, setPreviewContentHeight] = useState<number>();
   const [toast, setToast] = useState('');
 
   const topRef = useRef<HTMLElement>(null);
@@ -147,17 +148,31 @@ export function TrayPanel() {
     [board.tasks],
   );
 
-  const reportHeight = useCallback(() => {
-    if (tab === 'preview') {
-      void fitPanel(PANEL_PREVIEW_HEIGHT).catch(() => undefined);
-      return;
+  useEffect(() => {
+    function onMessage(event: MessageEvent) {
+      if (event.origin !== PREVIEW_HUB_ORIGIN) return;
+      const data = event.data as { type?: string; height?: number } | null;
+      if (data?.type === 'preview-hub:height' && typeof data.height === 'number' && data.height > 0) {
+        setPreviewContentHeight(data.height);
+      }
     }
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+
+  const reportHeight = useCallback(() => {
     const topH = topRef.current?.offsetHeight ?? 44;
     const tabsH = (tabsRef.current?.offsetHeight ?? 30) + 10;
+    if (tab === 'preview') {
+      const bodyH = previewContentHeight ?? PANEL_PREVIEW_FALLBACK_HEIGHT;
+      const total = Math.max(180, Math.min(540, topH + tabsH + bodyH + 14));
+      void fitPanel(total).catch(() => undefined);
+      return;
+    }
     const bodyH = contentRef.current?.offsetHeight ?? 140;
-    const total = Math.max(200, Math.min(540, topH + tabsH + bodyH + 16));
+    const total = Math.max(180, Math.min(540, topH + tabsH + bodyH + 16));
     void fitPanel(total).catch(() => undefined);
-  }, [tab]);
+  }, [tab, previewContentHeight]);
 
   useLayoutEffect(() => {
     reportHeight();
@@ -165,7 +180,7 @@ export function TrayPanel() {
     const ro = new ResizeObserver(() => reportHeight());
     ro.observe(contentRef.current);
     return () => ro.disconnect();
-  }, [reportHeight, tab, inboxTasks.length, visibleBoardTasks.length, loaded]);
+  }, [reportHeight, tab, inboxTasks.length, visibleBoardTasks.length, loaded, previewContentHeight]);
 
   async function handleRefresh() {
     setSpinning(true);
@@ -432,7 +447,7 @@ export function TrayPanel() {
         <div className="panel-preview-wrap" hidden={tab !== 'preview'}>
           <iframe
             key={previewKey}
-            src={PREVIEW_HUB_URL}
+            src={`${PREVIEW_HUB_ORIGIN}/?embed=1${board.settings?.theme && board.settings.theme !== 'system' ? `&theme=${board.settings.theme}` : ''}`}
             title="Preview Hub"
             className="panel-preview-frame"
           />

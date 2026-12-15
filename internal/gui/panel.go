@@ -13,10 +13,10 @@ import (
 )
 
 const (
-	panelWidth = 660
-	panelMin   = 200
-	panelMax   = 560
-	panelStart = 460
+	panelWidth = 460
+	panelMin   = 180
+	panelMax   = 540
+	panelStart = 360
 )
 
 // OpenPanel controls whether Run opens the tray panel right after startup (used by `loom panel`).

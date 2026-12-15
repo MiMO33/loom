@@ -1915,8 +1915,8 @@ body.is-panel #root {
   min-height: 0;
   border-radius: 10px;
   overflow: hidden;
-  background: #ffffff;
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 7%, transparent), 0 1px 2px rgba(20, 20, 19, 0.05);
+  background: var(--surface);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 6%, transparent), 0 1px 2px rgba(20, 20, 19, 0.04);
 }
 
 .panel-preview-wrap[hidden] {
@@ -1928,7 +1928,7 @@ body.is-panel #root {
   height: 100%;
   border: 0;
   display: block;
-  background: #ffffff;
+  background: var(--surface);
 }
 
 .panel-toast {

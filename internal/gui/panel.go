@@ -94,7 +94,7 @@ func (h *host) panelRoom() int {
 
 func normalizePanelTab(tab string) string {
 	switch strings.TrimSpace(tab) {
-	case "inbox", "board", "preview":
+	case "inbox", "board", "preview", "compose":
 		return strings.TrimSpace(tab)
 	default:
 		return ""

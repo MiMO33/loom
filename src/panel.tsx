@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, Check, ChevronDown, ExternalLink, Folder, LoaderCircle, Play, Plus, RefreshCw, RotateCw, Send, Settings as SettingsIcon, Square } from 'lucide-react';
-import type { Board, Session, Settings, Task, TaskStatus } from '../shared/types';
-import { toolLabels } from '../shared/types';
-import { api, applyThemeAndZoom, fitPanel, hidePanel, openExternal, openMainFromPanel, post, shortPath } from './api';
+import { ArrowUpRight, Check, ChevronDown, ExternalLink, Folder, FolderOpen, LoaderCircle, Play, Plus, RefreshCw, RotateCw, Send, Settings as SettingsIcon, Square, X } from 'lucide-react';
+import type { Board, Health, Mode, Session, Settings, Task, TaskStatus, Tool } from '../shared/types';
+import { ALL_TOOLS, DEFAULT_ARCHIVE_PATH, toolLabels } from '../shared/types';
+import { api, applyThemeAndZoom, chooseFolder, fitPanel, hidePanel, openExternal, openMainFromPanel, post, selectProject, shortPath } from './api';
 import { ToolMark } from './components';
 import { composeOptionReply, getMailBadge, latestAssistantMessage } from './mail';
 
 type PanelTab = 'inbox' | 'board' | 'preview';
 type PreviewStatus = 'idle' | 'loading' | 'ready' | 'offline';
 type PanelTheme = NonNullable<Settings['theme']>;
+type ModePreset = 'oneshot' | 'headless' | 'tmux';
 
 const PREVIEW_HUB_ORIGIN = 'http://127.0.0.1:9000';
 const PANEL_PREVIEW_FALLBACK_HEIGHT = 220;
@@ -46,6 +47,16 @@ function initialPanelTab(): PanelTab {
   return 'inbox';
 }
 
+function initialPanelCompose(): boolean {
+  return new URLSearchParams(window.location.search).get('tab') === 'compose';
+}
+
+function defaultModePreset(settings?: Settings): ModePreset {
+  const oneShot = settings?.defaultOneShot ?? true;
+  if (oneShot) return 'oneshot';
+  return settings?.defaultMode === 'tmux' ? 'tmux' : 'headless';
+}
+
 function activeRunningSession(task: Task): Session | undefined {
   return [...task.sessions].reverse().find(s => s.kind === 'work' && s.status !== 'ended');
 }
@@ -55,6 +66,16 @@ export function TrayPanel() {
   const [loaded, setLoaded] = useState(false);
   const [connected, setConnected] = useState(true);
   const [tab, setTab] = useState<PanelTab>(initialPanelTab);
+  const [composing, setComposing] = useState(initialPanelCompose);
+  const [draftTitle, setDraftTitle] = useState('');
+  const [draftDesc, setDraftDesc] = useState('');
+  const [draftTool, setDraftTool] = useState<Tool>('claude');
+  const [draftModePreset, setDraftModePreset] = useState<ModePreset>('oneshot');
+  const [draftProjectDir, setDraftProjectDir] = useState('');
+  const [draftSavedTaskId, setDraftSavedTaskId] = useState<string>();
+  const [composeBusy, setComposeBusy] = useState(false);
+  const [composeError, setComposeError] = useState('');
+  const [health, setHealth] = useState<Health>();
   const [spinning, setSpinning] = useState(false);
   const [busyTaskId, setBusyTaskId] = useState<string>();
   const [expandedId, setExpandedId] = useState<string>();
@@ -72,6 +93,8 @@ export function TrayPanel() {
   const previewFrameRef = useRef<HTMLIFrameElement>(null);
   const previewOfflineRef = useRef<HTMLDivElement>(null);
   const quickInputRef = useRef<HTMLTextAreaElement>(null);
+  const composeDescRef = useRef<HTMLTextAreaElement>(null);
+  const composeDefaultsAppliedRef = useRef(false);
   const previewInitialThemeRef = useRef<PanelTheme | undefined>(undefined);
   const previewStatusRef = useRef<PreviewStatus>('idle');
   const previewTimerRef = useRef<number | undefined>(undefined);
@@ -116,6 +139,7 @@ export function TrayPanel() {
   }, []);
 
   const selectTab = useCallback((next: PanelTab) => {
+    setComposing(false);
     setTab(next);
     try {
       localStorage.setItem('loom.panelTab', next);
@@ -123,6 +147,18 @@ export function TrayPanel() {
       // ignore
     }
   }, []);
+
+  const activeProjectDir = board.lastProjectDir || board.projectDirs?.[0] || '';
+
+  const openComposer = useCallback(() => {
+    if (!draftTitle && !draftDesc && !draftSavedTaskId) {
+      setDraftTool(board.settings?.defaultTool || 'claude');
+      setDraftModePreset(defaultModePreset(board.settings));
+      setDraftProjectDir(prev => prev || activeProjectDir);
+    }
+    setComposeError('');
+    setComposing(true);
+  }, [draftTitle, draftDesc, draftSavedTaskId, board.settings, activeProjectDir]);
 
   useEffect(() => {
     let poll: number | undefined;
@@ -163,7 +199,9 @@ export function TrayPanel() {
     const onDevReload = () => void refresh();
     const onPanelTab = (event: Event) => {
       const next = (event as CustomEvent<{ tab?: string }>).detail?.tab;
-      if (next === 'inbox' || next === 'board' || next === 'preview') {
+      if (next === 'compose') {
+        openComposer();
+      } else if (next === 'inbox' || next === 'board' || next === 'preview') {
         selectTab(next);
       }
     };
@@ -194,7 +232,7 @@ export function TrayPanel() {
       window.removeEventListener('loom:panel-tab', onPanelTab);
       window.removeEventListener('loom:settings-changed', onSettingsChanged);
     };
-  }, [refresh, selectTab, sendPreviewMessage]);
+  }, [refresh, selectTab, openComposer, sendPreviewMessage]);
 
   useEffect(() => {
     if (!toast) return;
@@ -204,11 +242,30 @@ export function TrayPanel() {
 
   // 等拿到主题设置且用户进入预览分栏后再挂载 iframe，避免隐藏挂载测出 0 高度和主题二次重载闪烁。
   useEffect(() => {
-    if (loaded && tab === 'preview' && !previewMounted) {
+    if (loaded && !composing && tab === 'preview' && !previewMounted) {
       previewInitialThemeRef.current = board.settings?.theme;
       setPreviewMounted(true);
     }
-  }, [loaded, tab, previewMounted, board.settings?.theme]);
+  }, [loaded, composing, tab, previewMounted, board.settings?.theme]);
+
+  // 首次加载设置与项目列表后同步快速派发默认项。
+  useEffect(() => {
+    if (!loaded || composeDefaultsAppliedRef.current) return;
+    composeDefaultsAppliedRef.current = true;
+    if (board.settings?.defaultTool) setDraftTool(board.settings.defaultTool);
+    setDraftModePreset(defaultModePreset(board.settings));
+    if (activeProjectDir) setDraftProjectDir(prev => prev || activeProjectDir);
+  }, [loaded, board.settings, activeProjectDir]);
+
+  // 打开派发表单时自动聚焦需求输入框，并按需拉取工具健康状态。
+  useEffect(() => {
+    if (!composing) return;
+    if (!health) {
+      void api<Health>('/health').then(setHealth).catch(() => undefined);
+    }
+    const id = requestAnimationFrame(() => composeDescRef.current?.focus());
+    return () => cancelAnimationFrame(id);
+  }, [composing, health]);
 
   // 每次挂载或手动重试 iframe 时启动 2500ms 握手超时检测。
   useEffect(() => {
@@ -227,14 +284,14 @@ export function TrayPanel() {
 
   // 切入预览分栏时拉取最新列表并测量高度，若此前离线则尝试重连。
   useEffect(() => {
-    if (tab !== 'preview' || !previewMounted) return;
+    if (composing || tab !== 'preview' || !previewMounted) return;
     if (previewStatusRef.current === 'ready') {
       sendPreviewMessage({ type: 'preview-hub:refresh' });
       sendPreviewMessage({ type: 'preview-hub:measure' });
     } else if (previewStatusRef.current === 'offline') {
       setPreviewKey(k => k + 1);
     }
-  }, [tab, previewMounted, sendPreviewMessage]);
+  }, [composing, tab, previewMounted, sendPreviewMessage]);
 
   // 主题变化时通过 postMessage 实时同步 iframe，不改动 src 避免白屏重载。
   useEffect(() => {
@@ -244,18 +301,20 @@ export function TrayPanel() {
 
   // 展开待确认任务时自动聚焦快捷批复输入框。
   useEffect(() => {
-    if (!expandedId) return;
+    if (!expandedId || composing) return;
     const id = requestAnimationFrame(() => quickInputRef.current?.focus());
     return () => cancelAnimationFrame(id);
-  }, [expandedId]);
+  }, [expandedId, composing]);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if (event.isComposing) return;
       if (event.key === 'Escape') {
         event.preventDefault();
-        // 分层 Esc：先收起展开的快捷批复区，无展开项时再隐藏整个状态栏面板。
-        if (expandedId) {
+        // 分层 Esc：先关闭派发面板，再收起展开的快捷批复区，无展开项时再隐藏整个状态栏面板。
+        if (composing) {
+          setComposing(false);
+        } else if (expandedId) {
           setExpandedId(undefined);
           setSelectedOptionKey(null);
           setReplyText('');
@@ -264,13 +323,18 @@ export function TrayPanel() {
         }
         return;
       }
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'n') {
+        event.preventDefault();
+        openComposer();
+        return;
+      }
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === ',') {
         event.preventDefault();
         void openMainFromPanel({ view: 'settings' });
         return;
       }
       const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
         return;
       }
       if (!event.metaKey && !event.ctrlKey && !event.altKey) {
@@ -281,9 +345,7 @@ export function TrayPanel() {
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectTab, expandedId]);
-
-  const activeProjectDir = board.lastProjectDir || board.projectDirs?.[0] || '';
+  }, [selectTab, openComposer, composing, expandedId]);
 
   const inboxTasks = useMemo(() => {
     const waiting = board.tasks.filter(t => t.status === 'waiting');
@@ -341,7 +403,7 @@ export function TrayPanel() {
   const reportHeight = useCallback(() => {
     const topH = topRef.current?.offsetHeight ?? 44;
     const tabsH = (tabsRef.current?.offsetHeight ?? 30) + 10;
-    if (tab === 'preview') {
+    if (!composing && tab === 'preview') {
       const bodyH =
         previewStatus === 'offline'
           ? (previewOfflineRef.current?.offsetHeight ?? 140)
@@ -355,16 +417,16 @@ export function TrayPanel() {
     const bodyH = contentRef.current?.offsetHeight ?? 140;
     const total = Math.max(180, Math.min(540, topH + tabsH + bodyH + 16));
     void fitPanel(total).catch(() => undefined);
-  }, [tab, previewContentHeight, previewStatus]);
+  }, [composing, tab, previewContentHeight, previewStatus]);
 
   useLayoutEffect(() => {
     reportHeight();
-    const target = tab === 'preview' ? previewOfflineRef.current : contentRef.current;
+    const target = !composing && tab === 'preview' ? previewOfflineRef.current : contentRef.current;
     if (!target) return;
     const ro = new ResizeObserver(() => reportHeight());
     ro.observe(target);
     return () => ro.disconnect();
-  }, [reportHeight, tab, inboxTasks.length, visibleBoardTasks.length, loaded, previewContentHeight, previewStatus, expandedId]);
+  }, [reportHeight, composing, tab, inboxTasks.length, visibleBoardTasks.length, loaded, previewContentHeight, previewStatus, expandedId, composeError, draftProjectDir, draftTool]);
 
   function toggleExpand(taskId: string) {
     setExpandedId(prev => (prev === taskId ? undefined : taskId));
@@ -441,6 +503,99 @@ export function TrayPanel() {
       setExpandedId(undefined);
     });
 
+  const closeComposer = (discard = false) => {
+    setComposing(false);
+    setComposeError('');
+    if (discard) {
+      setDraftTitle('');
+      setDraftDesc('');
+      setDraftSavedTaskId(undefined);
+    }
+  };
+
+  async function pickComposeFolder() {
+    setComposeError('');
+    try {
+      const dir = await chooseFolder('选择项目目录');
+      if (dir) {
+        const res = await selectProject(dir);
+        const nextDir = res.lastProjectDir || dir;
+        setDraftProjectDir(nextDir);
+        setBoard(prev => ({
+          ...prev,
+          lastProjectDir: nextDir,
+          projectDirs: res.projectDirs || prev.projectDirs,
+        }));
+      }
+    } catch (error) {
+      setComposeError((error as Error).message || '无法选择项目目录');
+    } finally {
+      void post('/panel/show').catch(() => undefined);
+    }
+  }
+
+  async function submitCompose(runImmediately: boolean) {
+    if (composeBusy) return;
+    setComposeError('');
+    if (!draftTitle.trim() && !draftDesc.trim()) {
+      setComposeError('请输入任务需求或标题。');
+      composeDescRef.current?.focus();
+      return;
+    }
+    const effectiveProjectDir = draftProjectDir.trim() || activeProjectDir;
+    if (runImmediately && !effectiveProjectDir) {
+      setComposeError('请选择项目目录。');
+      return;
+    }
+    const oneShot = draftModePreset === 'oneshot';
+    const mode: Mode = draftModePreset === 'tmux' ? 'tmux' : 'headless';
+    const payload = {
+      title: draftTitle.trim(),
+      description: draftDesc,
+      tool: draftTool,
+      mode,
+      oneShot,
+      projectDir: effectiveProjectDir,
+      archivePath: board.settings?.defaultArchivePath || DEFAULT_ARCHIVE_PATH,
+    };
+    setComposeBusy(true);
+    try {
+      const task = await api<Task>(draftSavedTaskId ? `/tasks/${draftSavedTaskId}` : '/tasks', {
+        method: draftSavedTaskId ? 'PATCH' : 'POST',
+        body: JSON.stringify(payload),
+      });
+      setDraftSavedTaskId(task.id);
+      if (runImmediately) {
+        await post(`/tasks/${task.id}/run`, {
+          projectDir: task.projectDir || effectiveProjectDir,
+        });
+      }
+      setDraftTitle('');
+      setDraftDesc('');
+      setDraftSavedTaskId(undefined);
+      setComposeError('');
+      setComposing(false);
+      selectTab(runImmediately ? 'inbox' : 'board');
+      await refresh();
+      setToast(runImmediately ? '已派发并开始运行' : '已放入待运行');
+    } catch (error) {
+      setComposeError((error as Error).message);
+    } finally {
+      setComposeBusy(false);
+    }
+  }
+
+  const projectDirOptions = useMemo(() => {
+    const list = board.projectDirs ? [...board.projectDirs] : [];
+    const current = draftProjectDir.trim();
+    if (current && !list.includes(current)) {
+      list.unshift(current);
+    }
+    return list;
+  }, [board.projectDirs, draftProjectDir]);
+
+  const selectedToolHealth = health?.tools?.[draftTool];
+
   return (
     <div className="panel-shell">
       <header className="panel-top" ref={topRef}>
@@ -449,6 +604,17 @@ export function TrayPanel() {
           <span>Loom</span>
         </div>
         <div className="panel-actions">
+          <button
+            type="button"
+            className={`panel-compose-btn ${composing ? 'is-active' : ''}`}
+            title={composing ? '返回列表 (Esc)' : '派发任务 (⌘N)'}
+            aria-label="派发任务"
+            aria-expanded={composing}
+            onClick={() => (composing ? closeComposer(false) : openComposer())}
+          >
+            <Plus size={12.5} />
+            <span>派发</span>
+          </button>
           <button
             type="button"
             className={`panel-icon-btn ${spinning ? 'is-spinning' : ''}`}
@@ -483,8 +649,8 @@ export function TrayPanel() {
         <button
           type="button"
           role="tab"
-          aria-selected={tab === 'inbox'}
-          className={tab === 'inbox' ? 'on' : ''}
+          aria-selected={!composing && tab === 'inbox'}
+          className={!composing && tab === 'inbox' ? 'on' : ''}
           onClick={() => selectTab('inbox')}
         >
           <span>收件箱</span>
@@ -493,8 +659,8 @@ export function TrayPanel() {
         <button
           type="button"
           role="tab"
-          aria-selected={tab === 'board'}
-          className={tab === 'board' ? 'on' : ''}
+          aria-selected={!composing && tab === 'board'}
+          className={!composing && tab === 'board' ? 'on' : ''}
           onClick={() => selectTab('board')}
         >
           <span>看板</span>
@@ -503,16 +669,16 @@ export function TrayPanel() {
         <button
           type="button"
           role="tab"
-          aria-selected={tab === 'preview'}
-          className={tab === 'preview' ? 'on' : ''}
+          aria-selected={!composing && tab === 'preview'}
+          className={!composing && tab === 'preview' ? 'on' : ''}
           onClick={() => selectTab('preview')}
         >
           <span>预览</span>
         </button>
       </nav>
 
-      <main className={`panel-body ${tab === 'preview' ? 'is-preview' : ''}`}>
-        {!connected && tab !== 'preview' && (
+      <main className={`panel-body ${!composing && tab === 'preview' ? 'is-preview' : ''}`}>
+        {!connected && (composing || tab !== 'preview') && (
           <div className="panel-offline-bar" role="alert">
             <span>本地服务暂时断开</span>
             <button type="button" className="panel-link-btn" onClick={() => void refresh()}>
@@ -521,7 +687,191 @@ export function TrayPanel() {
             </button>
           </div>
         )}
-        {tab === 'inbox' && (
+        {composing && (
+          <div className="panel-scroll">
+            <div className="panel-measure" ref={contentRef}>
+              <form
+                className="panel-card panel-compose-card"
+                onSubmit={e => {
+                  e.preventDefault();
+                  void submitCompose(true);
+                }}
+                onKeyDown={e => {
+                  if (e.nativeEvent.isComposing || composeBusy) return;
+                  const mod = e.metaKey || e.ctrlKey;
+                  if (mod && e.key === 'Enter') {
+                    e.preventDefault();
+                    void submitCompose(true);
+                    return;
+                  }
+                  if (mod && e.key.toLowerCase() === 's') {
+                    e.preventDefault();
+                    void submitCompose(false);
+                  }
+                }}
+              >
+                <div className="panel-compose-head">
+                  <strong>派发任务</strong>
+                  <div className="panel-compose-head-right">
+                    <button
+                      type="button"
+                      className="panel-compose-link"
+                      onClick={() => void openMainFromPanel({ view: 'new-task' })}
+                    >
+                      <span>完整编辑器</span>
+                      <ArrowUpRight size={11.5} />
+                    </button>
+                    <button
+                      type="button"
+                      className="panel-mini-icon"
+                      title="取消 (Esc)"
+                      aria-label="取消派发"
+                      onClick={() => closeComposer(true)}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                </div>
+
+                {composeError && (
+                  <div className="panel-compose-error" role="alert">
+                    {composeError}
+                  </div>
+                )}
+
+                <input
+                  type="text"
+                  className="panel-compose-title"
+                  maxLength={200}
+                  placeholder="任务标题（可选，留空自动从需求生成）"
+                  value={draftTitle}
+                  disabled={composeBusy}
+                  onChange={e => setDraftTitle(e.target.value)}
+                />
+
+                <textarea
+                  ref={composeDescRef}
+                  className="panel-compose-desc"
+                  rows={4}
+                  placeholder="输入任务需求（⌘↵ 派发并运行 · ⌘S 放入待办）…"
+                  value={draftDesc}
+                  disabled={composeBusy}
+                  onChange={e => setDraftDesc(e.target.value)}
+                />
+
+                <div className="panel-compose-project">
+                  <Folder size={13} className="panel-compose-project-icon" />
+                  {projectDirOptions.length > 0 ? (
+                    <select
+                      aria-label="项目目录"
+                      className="panel-compose-select"
+                      value={draftProjectDir || activeProjectDir}
+                      disabled={composeBusy}
+                      title={draftProjectDir || activeProjectDir}
+                      onChange={e => {
+                        const next = e.target.value;
+                        setDraftProjectDir(next);
+                        if (next) void selectProject(next).catch(() => undefined);
+                      }}
+                    >
+                      {projectDirOptions.map(dir => (
+                        <option key={dir} value={dir}>
+                          {shortPath(dir)}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      aria-label="项目目录"
+                      className="panel-compose-project-input"
+                      placeholder="输入或选择项目目录，如 ~/code/app"
+                      value={draftProjectDir}
+                      disabled={composeBusy}
+                      onChange={e => setDraftProjectDir(e.target.value)}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    className="panel-compose-folder-btn"
+                    title="选择其他目录…"
+                    aria-label="选择项目目录"
+                    disabled={composeBusy}
+                    onClick={() => void pickComposeFolder()}
+                  >
+                    <FolderOpen size={13} />
+                  </button>
+                </div>
+
+                <div className="panel-compose-opts">
+                  <label className="panel-compose-opt">
+                    <ToolMark tool={draftTool} />
+                    <select
+                      aria-label="Agent 工具"
+                      className="panel-compose-select"
+                      value={draftTool}
+                      disabled={composeBusy}
+                      onChange={e => setDraftTool(e.target.value as Tool)}
+                    >
+                      {ALL_TOOLS.map(tool => (
+                        <option key={tool} value={tool}>
+                          {toolLabels[tool]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <select
+                    aria-label="运行方式"
+                    className="panel-compose-select panel-compose-mode"
+                    value={draftModePreset}
+                    disabled={composeBusy}
+                    onChange={e => setDraftModePreset(e.target.value as ModePreset)}
+                  >
+                    <option value="oneshot">一次性 · 后台</option>
+                    <option value="headless">持续交流 · 后台</option>
+                    <option value="tmux">持续交流 · tmux</option>
+                  </select>
+                </div>
+
+                {selectedToolHealth && !selectedToolHealth.available && (
+                  <p className="panel-compose-warn">
+                    本机暂未检测到 {toolLabels[draftTool]}，可先放入待办或在设置检查路径。
+                  </p>
+                )}
+
+                <div className="panel-compose-footer">
+                  <button
+                    type="button"
+                    className="panel-ghost-btn"
+                    disabled={composeBusy}
+                    onClick={() => closeComposer(true)}
+                  >
+                    取消
+                  </button>
+                  <div className="panel-compose-footer-right">
+                    <button
+                      type="button"
+                      className="panel-ghost-btn"
+                      disabled={composeBusy}
+                      onClick={() => void submitCompose(false)}
+                    >
+                      放入待办
+                    </button>
+                    <button
+                      type="submit"
+                      className="panel-primary-btn"
+                      disabled={composeBusy}
+                    >
+                      {composeBusy ? <LoaderCircle size={11.5} className="spin" /> : <Play size={11} />}
+                      <span>派发并运行</span>
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+        {!composing && tab === 'inbox' && (
           <div className="panel-scroll">
             <div className="panel-measure" ref={contentRef}>
               {!loaded ? (
@@ -535,7 +885,7 @@ export function TrayPanel() {
                   <button
                     type="button"
                     className="panel-link-btn"
-                    onClick={() => void openMainFromPanel({ view: 'new-task' })}
+                    onClick={openComposer}
                   >
                     <Plus size={12.5} />
                     派发新任务
@@ -724,7 +1074,7 @@ export function TrayPanel() {
           </div>
         )}
 
-        {tab === 'board' && (
+        {!composing && tab === 'board' && (
           <div className="panel-scroll">
             <div className="panel-measure" ref={contentRef}>
               {!loaded ? (
@@ -738,7 +1088,7 @@ export function TrayPanel() {
                   <button
                     type="button"
                     className="panel-link-btn"
-                    onClick={() => void openMainFromPanel({ view: 'new-task' })}
+                    onClick={openComposer}
                   >
                     <Plus size={12.5} />
                     新建任务
@@ -830,7 +1180,7 @@ export function TrayPanel() {
                     <button
                       type="button"
                       className="panel-foot-btn"
-                      onClick={() => void openMainFromPanel({ view: 'new-task' })}
+                      onClick={openComposer}
                     >
                       <Plus size={12.5} />
                       <span>新建任务</span>
@@ -842,7 +1192,7 @@ export function TrayPanel() {
           </div>
         )}
 
-        {tab === 'preview' && previewStatus === 'offline' ? (
+        {!composing && tab === 'preview' && previewStatus === 'offline' ? (
           <div className="panel-scroll">
             <div className="panel-measure" ref={previewOfflineRef}>
               <div className="panel-card panel-empty-card">
@@ -862,7 +1212,7 @@ export function TrayPanel() {
             </div>
           </div>
         ) : (
-          <div className="panel-preview-wrap" hidden={tab !== 'preview'}>
+          <div className="panel-preview-wrap" hidden={composing || tab !== 'preview'}>
             {previewMounted && (
               <iframe
                 ref={previewFrameRef}

@@ -68,6 +68,17 @@ func TestPanelOptionsAndFrame(t *testing.T) {
 	if w != panelWidth || h != panelMax {
 		t.Fatalf("expected clamped max frame (%d,%d), got (%d,%d)", panelWidth, panelMax, w, h)
 	}
+
+	composeOpts := panelOptions("compose")
+	if composeOpts.URL != "/?mode=panel&tab=compose" {
+		t.Fatalf("unexpected compose panel URL: %q", composeOpts.URL)
+	}
+	if got := normalizePanelTab(" compose "); got != "compose" {
+		t.Fatalf("normalizePanelTab(compose) = %q, want %q", got, "compose")
+	}
+	if got := normalizePanelTab("unknown"); got != "" {
+		t.Fatalf("normalizePanelTab(unknown) = %q, want empty", got)
+	}
 }
 
 func TestFormatTrayBadge(t *testing.T) {

@@ -676,6 +676,19 @@ function MainApp() {
         )}
         <button
           type="button"
+          className="button primary small header-dispatch-btn"
+          title="派发新任务"
+          onClick={() => {
+            editorDirtyRef.current = false;
+            setCreating(true);
+            setSelected(undefined);
+          }}
+        >
+          <Plus size={13} />
+          <span>派发任务</span>
+        </button>
+        <button
+          type="button"
           id="prefs"
           className={`icon-button prefs-button ${view === 'settings' ? 'on' : ''}`}
           title="设置 (⌘,)"

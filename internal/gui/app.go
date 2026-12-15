@@ -362,6 +362,7 @@ func Run(version string, openWeb bool) error {
 
 	menu := h.app.NewMenu()
 	menu.Add("打开 Loom 网页").OnClick(func(*application.Context) { h.ShowMain() })
+	menu.Add("派发新任务…").OnClick(func(*application.Context) { h.ShowPanel("compose") })
 	menu.Add("设置…").OnClick(func(*application.Context) {
 		h.ShowMainView("settings")
 	})

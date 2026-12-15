@@ -14,6 +14,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCw,
   Send,
   Square,
   Terminal,
@@ -92,6 +93,10 @@ export function TaskDetail({
 
   const session =
     workSessions.find(s => s.id === activeSession) || workSessions.at(-1);
+  const canReply =
+    Boolean(session) &&
+    session!.status !== 'running' &&
+    !(session!.status === 'ended' && !session!.nativeId);
   const effectiveProjectDir =
     task.projectDir || defaultProjectDir || projectDirs?.[0] || '';
   const latestAnswer = [...workSessions]
@@ -184,13 +189,14 @@ export function TaskDetail({
   }
 
   async function send() {
-    if (!session) return;
+    if (!session || !canReply) return;
     const chosen = latestAnswer?.mail?.options?.find(o => o.key === selectedOptionKey);
     const payload = composeOptionReply(chosen, message);
     if (!payload) return;
     if (
-      await perform(() =>
-        post(`/tasks/${task.id}/sessions/${session.id}/chat`, { message: payload }),
+      await perform(
+        () => post(`/tasks/${task.id}/sessions/${session.id}/chat`, { message: payload }),
+        '批复已发送',
       )
     ) {
       setMessage('');
@@ -674,8 +680,9 @@ export function TaskDetail({
                   <MailReportView
                     task={task}
                     message={latestAnswer}
-                    selectedOptionKey={selectedOptionKey}
+                    selectedOptionKey={canReply ? selectedOptionKey : null}
                     onSelectOption={setSelectedOptionKey}
+                    optionsDisabled={!canReply}
                     openFile={openFile}
                   />
                 ) : (
@@ -799,23 +806,20 @@ export function TaskDetail({
                   </div>
                 )}
 
-                {session && (
+                {canReply && session ? (
                   <div className="chat-composer">
                     <textarea
                       aria-label="发给 Agent 的消息"
                       placeholder="补充要求或继续追问（发送后自动继续执行）…"
                       rows={3}
                       value={message}
-                      disabled={
-                        busy ||
-                        session.status === 'running' ||
-                        (session.status === 'ended' && !session.nativeId)
-                      }
+                      disabled={busy || !canReply}
                       onChange={event => setMessage(event.target.value)}
                       onKeyDown={event => {
                         if (
                           (event.metaKey || event.ctrlKey) &&
-                          event.key === 'Enter'
+                          event.key === 'Enter' &&
+                          !event.nativeEvent.isComposing
                         ) {
                           event.preventDefault();
                           void send();
@@ -832,8 +836,8 @@ export function TaskDetail({
                         className="button small primary"
                         disabled={
                           busy ||
-                          (!message.trim() && !selectedOptionKey) ||
-                          session.status === 'running'
+                          !canReply ||
+                          (!message.trim() && !selectedOptionKey)
                         }
                         onClick={() => void send()}
                       >
@@ -841,6 +845,33 @@ export function TaskDetail({
                         批复并继续
                       </button>
                     </div>
+                  </div>
+                ) : (
+                  <div className="chat-ended-bar">
+                    <span className="muted">
+                      {session?.status === 'running'
+                        ? 'Agent 正在执行中，请等待本轮结束。'
+                        : '当前会话已结束，可重新运行'}
+                    </span>
+                    {session?.status !== 'running' && (
+                      <button
+                        type="button"
+                        className="button small primary"
+                        disabled={busy}
+                        onClick={() =>
+                          void perform(
+                            () =>
+                              post(`/tasks/${task.id}/run`, {
+                                projectDir: effectiveProjectDir,
+                              }),
+                            '已重新运行任务',
+                          )
+                        }
+                      >
+                        <RotateCw size={12.5} />
+                        重新运行
+                      </button>
+                    )}
                   </div>
                 )}
 

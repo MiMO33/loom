@@ -721,17 +721,21 @@ func TestSettingsAPIAndTaskDefaults(t *testing.T) {
 }
 
 type mockDesktopBridge struct {
-	shownView   string
-	shownTaskID string
-	panelHidden bool
-	panelHeight int
+	openedURL     string
+	shownView     string
+	shownTaskID   string
+	panelShown    bool
+	shownPanelTab string
+	panelHidden   bool
+	panelHeight   int
 }
 
 func (m *mockDesktopBridge) ChooseFolder(string) (string, error) { return "", nil }
 func (m *mockDesktopBridge) OpenFolder(string) error             { return nil }
-func (m *mockDesktopBridge) OpenURL(string) error                { return nil }
+func (m *mockDesktopBridge) OpenURL(u string) error              { m.openedURL = u; return nil }
 func (m *mockDesktopBridge) ShowMainView(view string)            { m.shownView = view }
 func (m *mockDesktopBridge) ShowTask(taskID string)              { m.shownTaskID = taskID }
+func (m *mockDesktopBridge) ShowPanel(tab string)                { m.panelShown = true; m.shownPanelTab = tab }
 func (m *mockDesktopBridge) HidePanel()                          { m.panelHidden = true }
 func (m *mockDesktopBridge) FitPanel(height int)                 { m.panelHeight = height }
 func (m *mockDesktopBridge) Copy(string) bool                    { return true }
@@ -801,8 +805,36 @@ func TestPanelBridgeAPI(t *testing.T) {
 	if st, _ := e.request("POST", "/panel/fit", map[string]int{"height": 420}); st != 200 || mock.panelHeight != 420 {
 		t.Fatalf("expected FitPanel(420), got status=%d height=%d", st, mock.panelHeight)
 	}
+	if st, _ := e.request("POST", "/panel/show", map[string]string{"tab": "preview"}); st != 200 || !mock.panelShown || mock.shownPanelTab != "preview" {
+		t.Fatalf("expected ShowPanel('preview'), got status=%d shown=%v tab=%q", st, mock.panelShown, mock.shownPanelTab)
+	}
 	if st, _ := e.request("POST", "/panel/hide", nil); st != 200 || !mock.panelHidden {
 		t.Fatalf("expected HidePanel(), got status=%d hidden=%v", st, mock.panelHidden)
+	}
+}
+
+func TestOpenURLValidation(t *testing.T) {
+	e := setupTest(t, false)
+	mock := &mockDesktopBridge{}
+	desktopSrv := httptest.NewServer(NewAPIHandler(e.manager, mock))
+	defer desktopSrv.Close()
+	e.srv = desktopSrv
+
+	for _, bad := range []string{
+		"",
+		"file:///etc/passwd",
+		"javascript:alert(1)",
+		"ftp://example.com/a",
+		"http://",
+		"https:///no-host",
+	} {
+		if st, _ := e.request("POST", "/open-url", map[string]string{"url": bad}); st != 400 {
+			t.Fatalf("expected 400 for %q, got %d", bad, st)
+		}
+	}
+
+	if st, _ := e.request("POST", "/open-url", map[string]string{"url": "http://127.0.0.1:4310/?view=inbox"}); st != 200 || mock.openedURL != "http://127.0.0.1:4310/?view=inbox" {
+		t.Fatalf("expected 200 for valid http url, got status=%d opened=%q", st, mock.openedURL)
 	}
 }
 

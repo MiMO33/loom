@@ -85,6 +85,7 @@ function MainApp() {
   const [contextMenu, setContextMenu] = useState<{ task: Task; x: number; y: number }>();
   const modalRef = useRef<HTMLElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
+  const prevViewRef = useRef<'inbox' | 'board'>(view === 'board' ? 'board' : 'inbox');
   const projectsWrapRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const selectedTask = board.tasks.find(task => task.id === (taskWindowId || selected));
@@ -149,7 +150,14 @@ function MainApp() {
   }, []);
 
   const switchView = useCallback((next: 'inbox' | 'board' | 'settings') => {
-    setView(next);
+    setView(current => {
+      if (next === 'settings' && current !== 'settings') {
+        prevViewRef.current = current;
+      } else if (next !== 'settings') {
+        prevViewRef.current = next;
+      }
+      return next;
+    });
     const url = new URL(window.location.href);
     if (next === 'settings') {
       url.searchParams.set('view', 'settings');
@@ -194,8 +202,12 @@ function MainApp() {
         setSelected(undefined);
         setProjectsOpen(false);
         setContextMenu(undefined);
-        void refreshSettings();
-        switchView(view === 'settings' ? 'inbox' : 'settings');
+        if (view === 'settings') {
+          switchView(prevViewRef.current);
+        } else {
+          void refreshSettings();
+          switchView('settings');
+        }
         return;
       }
       if (event.key === 'Escape') {
@@ -205,7 +217,7 @@ function MainApp() {
           setProjectsOpen(false);
           setContextMenu(undefined);
         } else if (view === 'settings') {
-          switchView('inbox');
+          switchView(prevViewRef.current);
         }
       }
     }
@@ -536,17 +548,6 @@ function MainApp() {
         >
           看板
         </button>
-        <button
-          type="button"
-          className={view === 'settings' ? 'on' : ''}
-          aria-current={view === 'settings' ? 'page' : undefined}
-          onClick={() => {
-            void refreshSettings();
-            switchView('settings');
-          }}
-        >
-          设置
-        </button>
       </nav>
       <div className="header-actions">
         {view === 'board' && (
@@ -561,7 +562,7 @@ function MainApp() {
           aria-pressed={view === 'settings'}
           onClick={() => {
             if (view === 'settings') {
-              switchView('inbox');
+              switchView(prevViewRef.current);
             } else {
               void refreshSettings();
               switchView('settings');
@@ -592,9 +593,11 @@ function MainApp() {
       <MailInbox
         tasks={board.tasks}
         loaded={loaded}
+        now={now}
         activeProjectDir={activeProjectDir}
         initialTaskId={initialInboxTaskId}
         refresh={refresh}
+        notify={setToast}
         onCreate={() => { setCreating(true); setSelected(undefined); }}
         onOpenDetail={open}
       />

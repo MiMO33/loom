@@ -54,19 +54,49 @@ export async function removeProject(path: string) {
 export async function openExternal(url: string) {
   try {
     await post('/open-url', { url });
-  } catch {
-    window.open(url, '_blank', 'noopener,noreferrer');
+  } catch (err) {
+    // 面板 WebView 中 window.open 会返回 null，兜底失败时把后端错误抛出供调用方提示。
+    const win = window.open(url, '_blank', 'noopener,noreferrer');
+    if (!win) throw err;
   }
+}
+
+const THEME_COLOR_LIGHT = '#faf9f5';
+const THEME_COLOR_DARK = '#181817';
+
+let currentThemeMode: 'light' | 'dark' | 'system' = 'system';
+let themeMediaBound = false;
+
+function syncThemeColorMeta() {
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (!meta) return;
+  const isDark =
+    currentThemeMode === 'dark' ||
+    (currentThemeMode === 'system' &&
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+  meta.setAttribute('content', isDark ? THEME_COLOR_DARK : THEME_COLOR_LIGHT);
 }
 
 export function applyThemeAndZoom(theme?: string, textSize?: number) {
   const root = document.documentElement;
   if (theme === 'light' || theme === 'dark') {
     root.dataset.theme = theme;
+    currentThemeMode = theme;
   } else {
     delete root.dataset.theme;
+    currentThemeMode = 'system';
   }
-  const zoom = textSize && textSize >= 100 ? textSize / 100 : 1;
+
+  syncThemeColorMeta();
+  if (!themeMediaBound && typeof window !== 'undefined' && window.matchMedia) {
+    themeMediaBound = true;
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+      if (currentThemeMode === 'system') syncThemeColorMeta();
+    });
+  }
+
+  const zoom = textSize && textSize >= 100 && textSize <= 200 ? textSize / 100 : 1;
   root.style.setProperty('--zoom', String(zoom));
   try {
     localStorage.setItem('loom.theme', theme || 'system');

@@ -180,6 +180,10 @@ func (c remoteDesktop) ShowTask(taskID string) {
 	_ = c.callJSON(http.MethodPost, "/show-task", map[string]string{"taskId": taskID}, nil)
 }
 
+func (c remoteDesktop) ShowPanel(tab string) {
+	_ = c.callJSON(http.MethodPost, "/show-panel", map[string]string{"tab": tab}, nil)
+}
+
 func (c remoteDesktop) HidePanel() {
 	_ = c.callJSON(http.MethodPost, "/hide-panel", nil, nil)
 }
@@ -355,6 +359,15 @@ func startDevControl(h *host, baseURL string) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		h.ShowTask(in.TaskID)
+		writeControlJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /show-panel", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Tab string `json:"tab"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		h.ShowPanel(in.Tab)
 		writeControlJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 

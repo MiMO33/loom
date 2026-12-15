@@ -40,12 +40,40 @@ static void runJSConfirm(id self, SEL _cmd, WKWebView *webView, NSString *messag
 	}
 }
 
+static WKWebView *findWKWebViewInView(NSView *view) {
+	if (view == nil) return nil;
+	if ([view isKindOfClass:[WKWebView class]]) {
+		return (WKWebView *)view;
+	}
+	for (NSView *sub in view.subviews) {
+		WKWebView *found = findWKWebViewInView(sub);
+		if (found != nil) return found;
+	}
+	return nil;
+}
+
+static WKWebView *findPanelWebView(NSWindow *w) {
+	if (w == nil) return nil;
+	if ([w respondsToSelector:@selector(webView)]) {
+		id web = [w performSelector:@selector(webView)];
+		if ([web isKindOfClass:[WKWebView class]]) {
+			return (WKWebView *)web;
+		}
+	}
+	return findWKWebViewInView(w.contentView);
+}
+
 static WKWebView *openNewTabInBrowser(id self, SEL _cmd, WKWebView *webView, WKWebViewConfiguration *configuration, WKNavigationAction *navigationAction, WKWindowFeatures *windowFeatures) {
 	NSURL *url = navigationAction.request.URL;
 	if (url != nil) {
 		NSString *scheme = url.scheme.lowercaseString;
 		if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) {
 			[[NSWorkspace sharedWorkspace] openURL:url];
+			// 打开外部链接后收起 AlwaysOnTop 面板，避免遮挡浏览器窗口。
+			NSWindow *win = webView.window;
+			if (win != nil) {
+				[win orderOut:nil];
+			}
 		}
 	}
 	return nil;
@@ -66,6 +94,13 @@ static void setupPanelWebView(void *p) {
 	SEL createSel = @selector(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:);
 	if (![d respondsToSelector:createSel])
 		class_addMethod(cls, createSel, (IMP)openNewTabInBrowser, protocol_getMethodDescription(@protocol(WKUIDelegate), createSel, NO, YES).types);
+
+	// WebKit 在设置 UIDelegate 时会缓存 respondsToSelector 位图，动态添加方法后必须重设 UIDelegate 强制刷新。
+	WKWebView *wv = findPanelWebView(w);
+	if (wv != nil) {
+		wv.UIDelegate = nil;
+		wv.UIDelegate = d;
+	}
 }
 */
 import "C"

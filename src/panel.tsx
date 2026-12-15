@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, Check, ChevronDown, ExternalLink, Folder, LoaderCircle, Play, Plus, RefreshCw, RotateCw, Send, Settings, Square } from 'lucide-react';
-import type { Board, Session, Task, TaskStatus } from '../shared/types';
+import { ArrowUpRight, Check, ChevronDown, ExternalLink, Folder, LoaderCircle, Play, Plus, RefreshCw, RotateCw, Send, Settings as SettingsIcon, Square } from 'lucide-react';
+import type { Board, Session, Settings, Task, TaskStatus } from '../shared/types';
 import { toolLabels } from '../shared/types';
-import { api, applyThemeAndZoom, fitPanel, openMainFromPanel, post, shortPath } from './api';
+import { api, applyThemeAndZoom, fitPanel, hidePanel, openExternal, openMainFromPanel, post, shortPath } from './api';
 import { ToolMark } from './components';
 import { composeOptionReply, getMailBadge, latestAssistantMessage } from './mail';
 
 type PanelTab = 'inbox' | 'board' | 'preview';
+type PreviewStatus = 'idle' | 'loading' | 'ready' | 'offline';
+type PanelTheme = NonNullable<Settings['theme']>;
 
 const PREVIEW_HUB_ORIGIN = 'http://127.0.0.1:9000';
-const PANEL_PREVIEW_FALLBACK_HEIGHT = 280;
+const PANEL_PREVIEW_FALLBACK_HEIGHT = 220;
+const PREVIEW_HANDSHAKE_TIMEOUT_MS = 2500;
 
 const STATUS_GROUPS: { status: TaskStatus; label: string }[] = [
   { status: 'doing', label: '执行中' },
@@ -57,12 +60,37 @@ export function TrayPanel() {
   const [selectedOptionKey, setSelectedOptionKey] = useState<string | null>(null);
   const [replyText, setReplyText] = useState('');
   const [previewKey, setPreviewKey] = useState(0);
+  const [previewMounted, setPreviewMounted] = useState(false);
+  const [previewStatus, setPreviewStatus] = useState<PreviewStatus>('idle');
   const [previewContentHeight, setPreviewContentHeight] = useState<number>();
   const [toast, setToast] = useState('');
 
   const topRef = useRef<HTMLElement>(null);
   const tabsRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const previewFrameRef = useRef<HTMLIFrameElement>(null);
+  const previewOfflineRef = useRef<HTMLDivElement>(null);
+  const quickInputRef = useRef<HTMLTextAreaElement>(null);
+  const previewInitialThemeRef = useRef<PanelTheme | undefined>(undefined);
+  const previewStatusRef = useRef<PreviewStatus>('idle');
+  const previewTimerRef = useRef<number | undefined>(undefined);
+  const tabRef = useRef<PanelTab>(tab);
+  const themeRef = useRef<PanelTheme>(board.settings?.theme || 'system');
+
+  previewStatusRef.current = previewStatus;
+  tabRef.current = tab;
+  themeRef.current = board.settings?.theme || 'system';
+
+  const sendPreviewMessage = useCallback((msg: Record<string, unknown>) => {
+    previewFrameRef.current?.contentWindow?.postMessage(msg, PREVIEW_HUB_ORIGIN);
+  }, []);
+
+  const clearPreviewTimer = useCallback(() => {
+    if (previewTimerRef.current !== undefined) {
+      window.clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = undefined;
+    }
+  }, []);
 
   useEffect(() => {
     document.body.classList.add('is-panel');
@@ -84,29 +112,6 @@ export function TrayPanel() {
     }
   }, []);
 
-  useEffect(() => {
-    void refresh();
-    const poll = setInterval(() => void refresh(), 2500);
-    const onShown = () => {
-      void refresh();
-      setPreviewKey(k => k + 1);
-    };
-    const onDevReload = () => void refresh();
-    window.addEventListener('loom:panel-shown', onShown);
-    window.addEventListener('loom:dev-reload', onDevReload);
-    return () => {
-      clearInterval(poll);
-      window.removeEventListener('loom:panel-shown', onShown);
-      window.removeEventListener('loom:dev-reload', onDevReload);
-    };
-  }, [refresh]);
-
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => setToast(''), 3000);
-    return () => clearTimeout(t);
-  }, [toast]);
-
   const selectTab = useCallback((next: PanelTab) => {
     setTab(next);
     try {
@@ -115,6 +120,104 @@ export function TrayPanel() {
       // ignore
     }
   }, []);
+
+  useEffect(() => {
+    void refresh();
+    const poll = setInterval(() => void refresh(), 2500);
+    const onShown = () => {
+      void refresh();
+      if (previewStatusRef.current === 'ready') {
+        sendPreviewMessage({ type: 'preview-hub:refresh' });
+      } else if (tabRef.current === 'preview' && previewStatusRef.current === 'offline') {
+        setPreviewKey(k => k + 1);
+      }
+    };
+    const onDevReload = () => void refresh();
+    const onPanelTab = (event: Event) => {
+      const next = (event as CustomEvent<{ tab?: string }>).detail?.tab;
+      if (next === 'inbox' || next === 'board' || next === 'preview') {
+        selectTab(next);
+      }
+    };
+    const onSettingsChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ theme?: PanelTheme; textSize?: Settings['textSize'] }>).detail;
+      if (!detail) return;
+      applyThemeAndZoom(detail.theme, detail.textSize);
+      if (detail.theme) {
+        themeRef.current = detail.theme;
+        setBoard(prev =>
+          prev.settings
+            ? { ...prev, settings: { ...prev.settings, theme: detail.theme, textSize: detail.textSize ?? prev.settings.textSize } }
+            : prev,
+        );
+        sendPreviewMessage({ type: 'preview-hub:theme', theme: detail.theme });
+      }
+    };
+    window.addEventListener('loom:panel-shown', onShown);
+    window.addEventListener('loom:dev-reload', onDevReload);
+    window.addEventListener('loom:panel-tab', onPanelTab);
+    window.addEventListener('loom:settings-changed', onSettingsChanged);
+    return () => {
+      clearInterval(poll);
+      window.removeEventListener('loom:panel-shown', onShown);
+      window.removeEventListener('loom:dev-reload', onDevReload);
+      window.removeEventListener('loom:panel-tab', onPanelTab);
+      window.removeEventListener('loom:settings-changed', onSettingsChanged);
+    };
+  }, [refresh, selectTab, sendPreviewMessage]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(''), 3000);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  // 等拿到主题设置且用户进入预览分栏后再挂载 iframe，避免隐藏挂载测出 0 高度和主题二次重载闪烁。
+  useEffect(() => {
+    if (loaded && tab === 'preview' && !previewMounted) {
+      previewInitialThemeRef.current = board.settings?.theme;
+      setPreviewMounted(true);
+    }
+  }, [loaded, tab, previewMounted, board.settings?.theme]);
+
+  // 每次挂载或手动重试 iframe 时启动 2500ms 握手超时检测。
+  useEffect(() => {
+    if (!previewMounted) return;
+    clearPreviewTimer();
+    setPreviewStatus('loading');
+    previewTimerRef.current = window.setTimeout(() => {
+      previewTimerRef.current = undefined;
+      if (previewStatusRef.current !== 'ready') {
+        setPreviewStatus('offline');
+        setPreviewContentHeight(undefined);
+      }
+    }, PREVIEW_HANDSHAKE_TIMEOUT_MS);
+    return clearPreviewTimer;
+  }, [previewMounted, previewKey, clearPreviewTimer]);
+
+  // 切入预览分栏时拉取最新列表并测量高度，若此前离线则尝试重连。
+  useEffect(() => {
+    if (tab !== 'preview' || !previewMounted) return;
+    if (previewStatusRef.current === 'ready') {
+      sendPreviewMessage({ type: 'preview-hub:refresh' });
+      sendPreviewMessage({ type: 'preview-hub:measure' });
+    } else if (previewStatusRef.current === 'offline') {
+      setPreviewKey(k => k + 1);
+    }
+  }, [tab, previewMounted, sendPreviewMessage]);
+
+  // 主题变化时通过 postMessage 实时同步 iframe，不改动 src 避免白屏重载。
+  useEffect(() => {
+    if (!previewMounted || !board.settings?.theme) return;
+    sendPreviewMessage({ type: 'preview-hub:theme', theme: board.settings.theme });
+  }, [previewMounted, board.settings?.theme, sendPreviewMessage]);
+
+  // 展开待确认任务时自动聚焦快捷批复输入框。
+  useEffect(() => {
+    if (!expandedId) return;
+    const id = requestAnimationFrame(() => quickInputRef.current?.focus());
+    return () => cancelAnimationFrame(id);
+  }, [expandedId]);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -158,20 +261,43 @@ export function TrayPanel() {
   useEffect(() => {
     function onMessage(event: MessageEvent) {
       if (event.origin !== PREVIEW_HUB_ORIGIN) return;
-      const data = event.data as { type?: string; height?: number } | null;
-      if (data?.type === 'preview-hub:height' && typeof data.height === 'number' && data.height > 0) {
+      const data = event.data as { type?: string; height?: number; url?: string } | null;
+      if (!data || typeof data !== 'object') return;
+
+      if (data.type === 'preview-hub:ready') {
+        clearPreviewTimer();
+        setPreviewStatus('ready');
+        sendPreviewMessage({ type: 'preview-hub:theme', theme: themeRef.current });
+        return;
+      }
+
+      if (data.type === 'preview-hub:height' && typeof data.height === 'number' && data.height > 0) {
+        clearPreviewTimer();
+        setPreviewStatus('ready');
         setPreviewContentHeight(data.height);
+        return;
+      }
+
+      if (data.type === 'preview-hub:open' && typeof data.url === 'string' && /^https?:\/\//i.test(data.url)) {
+        void openExternal(data.url)
+          .then(() => hidePanel().catch(() => undefined))
+          .catch(error => setToast((error as Error).message || '无法打开预览链接'));
       }
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, []);
+  }, [clearPreviewTimer, sendPreviewMessage]);
 
   const reportHeight = useCallback(() => {
     const topH = topRef.current?.offsetHeight ?? 44;
     const tabsH = (tabsRef.current?.offsetHeight ?? 30) + 10;
     if (tab === 'preview') {
-      const bodyH = previewContentHeight ?? PANEL_PREVIEW_FALLBACK_HEIGHT;
+      const bodyH =
+        previewStatus === 'offline'
+          ? (previewOfflineRef.current?.offsetHeight ?? 140)
+          : previewStatus === 'ready' && previewContentHeight
+            ? previewContentHeight
+            : PANEL_PREVIEW_FALLBACK_HEIGHT;
       const total = Math.max(180, Math.min(540, topH + tabsH + bodyH + 14));
       void fitPanel(total).catch(() => undefined);
       return;
@@ -179,15 +305,16 @@ export function TrayPanel() {
     const bodyH = contentRef.current?.offsetHeight ?? 140;
     const total = Math.max(180, Math.min(540, topH + tabsH + bodyH + 16));
     void fitPanel(total).catch(() => undefined);
-  }, [tab, previewContentHeight]);
+  }, [tab, previewContentHeight, previewStatus]);
 
   useLayoutEffect(() => {
     reportHeight();
-    if (tab === 'preview' || !contentRef.current) return;
+    const target = tab === 'preview' ? previewOfflineRef.current : contentRef.current;
+    if (!target) return;
     const ro = new ResizeObserver(() => reportHeight());
-    ro.observe(contentRef.current);
+    ro.observe(target);
     return () => ro.disconnect();
-  }, [reportHeight, tab, inboxTasks.length, visibleBoardTasks.length, loaded, previewContentHeight, expandedId]);
+  }, [reportHeight, tab, inboxTasks.length, visibleBoardTasks.length, loaded, previewContentHeight, previewStatus, expandedId]);
 
   function toggleExpand(taskId: string) {
     setExpandedId(prev => (prev === taskId ? undefined : taskId));
@@ -199,7 +326,12 @@ export function TrayPanel() {
     setSpinning(true);
     try {
       if (tab === 'preview') {
-        setPreviewKey(k => k + 1);
+        if (previewStatus === 'ready') {
+          sendPreviewMessage({ type: 'preview-hub:refresh' });
+        } else {
+          setPreviewMounted(true);
+          setPreviewKey(k => k + 1);
+        }
       } else {
         await refresh();
       }
@@ -280,7 +412,7 @@ export function TrayPanel() {
             aria-label="设置"
             onClick={() => void openMainFromPanel({ view: 'settings' })}
           >
-            <Settings size={13.5} />
+            <SettingsIcon size={13.5} />
           </button>
         </div>
       </header>
@@ -454,6 +586,7 @@ export function TrayPanel() {
 
                             {canReply ? (
                               <textarea
+                                ref={quickInputRef}
                                 className="panel-quick-input"
                                 rows={2}
                                 placeholder={selectedOption ? `已选 ${selectedOption.key}，补充说明后 ⌘↵ 发送` : '快捷批复（⌘↵ 发送）…'}
@@ -461,7 +594,7 @@ export function TrayPanel() {
                                 disabled={isBusy}
                                 onChange={e => setReplyText(e.target.value)}
                                 onKeyDown={e => {
-                                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
                                     e.preventDefault();
                                     const payload = composeOptionReply(selectedOption, replyText);
                                     if (payload && session) void replyTask(task, session.id, payload);
@@ -638,14 +771,44 @@ export function TrayPanel() {
           </div>
         )}
 
-        <div className="panel-preview-wrap" hidden={tab !== 'preview'}>
-          <iframe
-            key={previewKey}
-            src={`${PREVIEW_HUB_ORIGIN}/?embed=1${board.settings?.theme && board.settings.theme !== 'system' ? `&theme=${board.settings.theme}` : ''}`}
-            title="Preview Hub"
-            className="panel-preview-frame"
-          />
-        </div>
+        {tab === 'preview' && previewStatus === 'offline' ? (
+          <div className="panel-scroll">
+            <div className="panel-measure" ref={previewOfflineRef}>
+              <div className="panel-card panel-empty-card">
+                <p>Preview Hub 未连接（127.0.0.1:9000）</p>
+                <button
+                  type="button"
+                  className="panel-link-btn"
+                  onClick={() => {
+                    setPreviewMounted(true);
+                    setPreviewKey(k => k + 1);
+                  }}
+                >
+                  <RotateCw size={12} />
+                  重试
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="panel-preview-wrap" hidden={tab !== 'preview'}>
+            {previewMounted && (
+              <iframe
+                ref={previewFrameRef}
+                key={previewKey}
+                src={`${PREVIEW_HUB_ORIGIN}/?embed=1${previewInitialThemeRef.current && previewInitialThemeRef.current !== 'system' ? `&theme=${previewInitialThemeRef.current}` : ''}`}
+                title="Preview Hub"
+                className={`panel-preview-frame ${previewStatus !== 'ready' ? 'is-loading' : ''}`}
+              />
+            )}
+            {(!previewMounted || previewStatus !== 'ready') && (
+              <div className="panel-preview-overlay">
+                <LoaderCircle size={16} className="spin" />
+                <span>正在加载预览列表…</span>
+              </div>
+            )}
+          </div>
+        )}
       </main>
 
       {toast && (

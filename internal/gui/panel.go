@@ -3,9 +3,11 @@
 package gui
 
 import (
+	"encoding/json"
 	"math"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -89,17 +91,30 @@ func (h *host) panelRoom() int {
 	return s.WorkArea.Height - 16
 }
 
+func normalizePanelTab(tab string) string {
+	switch strings.TrimSpace(tab) {
+	case "inbox", "board", "preview":
+		return strings.TrimSpace(tab)
+	default:
+		return ""
+	}
+}
+
 func (h *host) makePanel() *application.WebviewWindow {
 	w := h.app.Window.NewWithOptions(panelOptions(OpenPanelTab))
 	w.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		e.Cancel()
 		w.Hide()
 	})
+	w.OnWindowEvent(events.Mac.WindowHide, func(*application.WindowEvent) {
+		h.panelHiddenAt.Store(time.Now().UnixMilli())
+	})
 	return w
 }
 
 func (h *host) hidePanelSync() {
 	if h.panel != nil && windowOpen(h.panel) {
+		h.panelHiddenAt.Store(time.Now().UnixMilli())
 		h.panel.Hide()
 	}
 }
@@ -110,20 +125,45 @@ func (h *host) HidePanel() {
 	})
 }
 
+func (h *host) showPanelSync(tab string) {
+	if h.panel == nil {
+		return
+	}
+	if !windowOpen(h.panel) {
+		if h.tray != nil {
+			_ = h.tray.PositionWindow(h.panel, 6)
+		}
+		h.panel.Show().Focus()
+		h.panel.ExecJS("window.dispatchEvent(new CustomEvent('loom:panel-shown'))")
+	} else {
+		h.panel.Focus()
+	}
+	if normalized := normalizePanelTab(tab); normalized != "" {
+		payload, _ := json.Marshal(map[string]string{"tab": normalized})
+		h.panel.ExecJS("window.dispatchEvent(new CustomEvent('loom:panel-tab', { detail: " + string(payload) + " }))")
+	}
+}
+
+func (h *host) ShowPanel(tab string) {
+	application.InvokeSync(func() {
+		h.showPanelSync(tab)
+	})
+}
+
 func (h *host) togglePanel() {
 	application.InvokeSync(func() {
 		if h.panel == nil {
 			return
 		}
 		if windowOpen(h.panel) {
-			h.panel.Hide()
+			h.hidePanelSync()
 			return
 		}
-		if h.tray != nil {
-			_ = h.tray.PositionWindow(h.panel, 6)
+		// 防止单击菜单栏图标关闭面板时，HideOnFocusLost 先隐藏面板随后 OnClick 又立即重开。
+		if hiddenAt := h.panelHiddenAt.Load(); hiddenAt > 0 && time.Since(time.UnixMilli(hiddenAt)) < 220*time.Millisecond {
+			return
 		}
-		h.panel.Show().Focus()
-		h.panel.ExecJS("window.dispatchEvent(new CustomEvent('loom:panel-shown'))")
+		h.showPanelSync("")
 	})
 }
 

@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -57,6 +58,7 @@ type host struct {
 	panelWidth     int
 	panelHeight    int
 	panelPage      int
+	panelHiddenAt  atomic.Int64
 }
 
 func (h *host) currentSettings() kanban.Settings {
@@ -170,9 +172,15 @@ func (h *host) ApplySettings(s kanban.Settings) {
 	h.setCachedSettings(s)
 	setWindowZoom(h.panel, s.TextSize)
 	z := zoomFactor(s.TextSize)
+	payload, _ := json.Marshal(map[string]any{
+		"theme":    s.Theme,
+		"textSize": s.TextSize,
+	})
+	js := "window.dispatchEvent(new CustomEvent('loom:settings-changed', { detail: " + string(payload) + " }))"
 	application.InvokeSync(func() {
 		if h.panel != nil {
 			h.fitPanelSync(h.panelPage, z)
+			h.panel.ExecJS(js)
 		}
 	})
 	if h.notifier != nil && s.NotifyTaskEnd != nil && *s.NotifyTaskEnd {
@@ -451,7 +459,7 @@ func Run(version string, openWeb bool) error {
 		h.whenReady(func() { h.ShowMain() })
 	}
 	if OpenPanel {
-		h.whenReady(func() { h.togglePanel() })
+		h.whenReady(func() { h.ShowPanel(OpenPanelTab) })
 	}
 
 	return h.app.Run()

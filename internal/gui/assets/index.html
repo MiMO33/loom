@@ -10,13 +10,16 @@
         try {
           var theme = localStorage.getItem('loom.theme');
           if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+          var isDark = theme === 'dark' || (theme !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', isDark ? '#181817' : '#faf9f5');
           var size = parseInt(localStorage.getItem('loom.textSize') || '100', 10);
-          if (size >= 100) document.documentElement.style.setProperty('--zoom', String(size / 100));
+          if (size >= 100 && size <= 200) document.documentElement.style.setProperty('--zoom', String(size / 100));
         } catch (e) {}
       })();
     </script>
-    <script type="module" crossorigin src="/assets/index-C-i6qAXF.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-DEdO1n4r.css">
+    <script type="module" crossorigin src="/assets/index-BihEtqy6.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-D9j4Dz7A.css">
   </head>
   <body><div id="root"></div></body>
 </html>

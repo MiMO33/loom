@@ -3,6 +3,7 @@
 package gui
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -83,5 +84,28 @@ func TestFormatTrayBadge(t *testing.T) {
 		if got := formatTrayBadge(c.doing, c.waiting); got != c.want {
 			t.Fatalf("formatTrayBadge(%d,%d) = %q, want %q", c.doing, c.waiting, got, c.want)
 		}
+	}
+}
+
+func TestNotifyRunningPanel(t *testing.T) {
+	var gotHeader string
+	var gotTab string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/panel/show" {
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		gotHeader = r.Header.Get("X-Agent-Kanban")
+		var in struct {
+			Tab string `json:"tab"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		gotTab = in.Tab
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	notifyRunningPanel(srv.URL, "preview")
+	if gotHeader != "1" || gotTab != "preview" {
+		t.Fatalf("unexpected handover: header=%q tab=%q", gotHeader, gotTab)
 	}
 }

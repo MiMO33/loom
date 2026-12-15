@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, FileText, Play, Plus, RotateCw, Send, Square } from 'lucide-react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { Check, ChevronDown, FileText, LoaderCircle, Play, Plus, RotateCw, Send, Square } from 'lucide-react';
 import type { MailOption, MailReport, Message, Session, Task } from '../shared/types';
 import { date, post } from './api';
-import { Files, Markdown } from './components';
+import { Files, Markdown, SessionRow } from './components';
 
 type MailFolder = 'inbox' | 'doing' | 'todo' | 'done';
 
@@ -47,6 +47,8 @@ interface MailReportViewProps {
   message?: Message;
   selectedOptionKey: string | null;
   onSelectOption?: (key: string | null) => void;
+  optionsDisabled?: boolean;
+  afterAnchors?: ReactNode;
   openFile: (fileId: string) => void;
 }
 
@@ -55,6 +57,8 @@ export function MailReportView({
   message,
   selectedOptionKey,
   onSelectOption,
+  optionsDisabled = false,
+  afterAnchors,
   openFile,
 }: MailReportViewProps) {
   const mail = message?.mail;
@@ -78,6 +82,8 @@ export function MailReportView({
         )}
       </div>
 
+      {afterAnchors}
+
       {(bodyMd || task.output.length > 0 || options.length > 0) && (
         <div className="mail-card">
           {bodyMd && <Markdown text={bodyMd} />}
@@ -96,6 +102,7 @@ export function MailReportView({
                   <button
                     key={opt.key}
                     type="button"
+                    disabled={optionsDisabled}
                     className={`mail-option-btn ${selected ? 'selected' : ''}`}
                     onClick={() => onSelectOption(selected ? null : opt.key)}
                   >
@@ -121,9 +128,11 @@ export function MailReportView({
 interface MailInboxProps {
   tasks: Task[];
   loaded: boolean;
+  now: number;
   activeProjectDir: string;
   initialTaskId?: string;
   refresh: () => Promise<void>;
+  notify: (message: string) => void;
   onCreate: () => void;
   onOpenDetail: (task: Task) => void;
 }
@@ -131,9 +140,11 @@ interface MailInboxProps {
 export function MailInbox({
   tasks,
   loaded,
+  now,
   activeProjectDir,
   initialTaskId,
   refresh,
+  notify,
   onCreate,
   onOpenDetail,
 }: MailInboxProps) {
@@ -194,12 +205,13 @@ export function MailInbox({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
-  async function runAction(fn: () => Promise<unknown>) {
+  async function runAction(fn: () => Promise<unknown>, successMessage?: string) {
     setBusy(true);
     setError('');
     try {
       await fn();
       await refresh();
+      if (successMessage) notify(successMessage);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -222,7 +234,7 @@ export function MailInbox({
       await post(`/tasks/${activeTask.id}/sessions/${activeSession.id}/chat`, { message: payload });
       setReplyText('');
       setSelectedOptionKey(null);
-    });
+    }, '批复已发送');
   }
 
   const openFile = (fileId: string) => {
@@ -300,12 +312,39 @@ export function MailInbox({
       </aside>
 
       <section className="inbox-reader-pane">
-        {!activeTask ? (
+        {!loaded ? (
           <div className="inbox-reader-empty">
-            <button type="button" className="button primary" onClick={onCreate}>
-              <Plus size={14} />
-              派发任务
-            </button>
+            <div className="inbox-empty-state">
+              <LoaderCircle size={18} className="spin" />
+              <p className="inbox-empty-title">加载中…</p>
+            </div>
+          </div>
+        ) : !activeTask ? (
+          <div className="inbox-reader-empty">
+            <div className="inbox-empty-state">
+              <p className="inbox-empty-title">
+                {folder === 'inbox'
+                  ? '当前没有待处理事项'
+                  : folder === 'doing'
+                    ? '当前没有执行中的任务'
+                    : folder === 'todo'
+                      ? '当前没有待运行的任务'
+                      : '暂无已完成任务'}
+              </p>
+              {folder === 'inbox' && counts.doing > 0 && (
+                <button
+                  type="button"
+                  className="text-button inbox-doing-hint"
+                  onClick={() => setFolder('doing')}
+                >
+                  另有 {counts.doing} 个任务正在执行中，点击查看
+                </button>
+              )}
+              <button type="button" className="button primary" onClick={onCreate}>
+                <Plus size={14} />
+                派发任务
+              </button>
+            </div>
           </div>
         ) : (
           <>
@@ -330,10 +369,12 @@ export function MailInbox({
                             className="button primary small"
                             disabled={busy}
                             onClick={() =>
-                              void runAction(() =>
-                                post(`/tasks/${activeTask.id}/run`, {
-                                  projectDir: activeTask.projectDir || activeProjectDir,
-                                }),
+                              void runAction(
+                                () =>
+                                  post(`/tasks/${activeTask.id}/run`, {
+                                    projectDir: activeTask.projectDir || activeProjectDir,
+                                  }),
+                                '任务已开始运行',
                               )
                             }
                           >
@@ -347,8 +388,9 @@ export function MailInbox({
                             className="button small danger"
                             disabled={busy}
                             onClick={() =>
-                              void runAction(() =>
-                                post(`/tasks/${activeTask.id}/sessions/${activeSession.id}/stop`),
+                              void runAction(
+                                () => post(`/tasks/${activeTask.id}/sessions/${activeSession.id}/stop`),
+                                '已停止任务',
                               )
                             }
                           >
@@ -388,6 +430,13 @@ export function MailInbox({
                       message={latestMsg}
                       selectedOptionKey={selectedOptionKey}
                       onSelectOption={canReply ? setSelectedOptionKey : undefined}
+                      afterAnchors={
+                        activeTask.status === 'doing' && activeSession ? (
+                          <div className="inbox-doing-session">
+                            <SessionRow compact session={activeSession} now={now} />
+                          </div>
+                        ) : undefined
+                      }
                       openFile={openFile}
                     />
                     {(() => {
@@ -431,7 +480,7 @@ export function MailInbox({
                         disabled={busy}
                         onChange={e => setReplyText(e.target.value)}
                         onKeyDown={e => {
-                          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
                             e.preventDefault();
                             void sendReply();
                           }
@@ -443,11 +492,13 @@ export function MailInbox({
                           className="button small"
                           disabled={busy}
                           onClick={() =>
-                            void runAction(() =>
-                              post(`/tasks/${activeTask.id}/complete`, {
-                                action: 'none',
-                                message: `feat: task ${activeTask.title}`,
-                              }),
+                            void runAction(
+                              () =>
+                                post(`/tasks/${activeTask.id}/complete`, {
+                                  action: 'none',
+                                  message: `feat: task ${activeTask.title}`,
+                                }),
+                              '任务已完成',
                             )
                           }
                         >
@@ -474,11 +525,13 @@ export function MailInbox({
                           className="button small"
                           disabled={busy}
                           onClick={() =>
-                            void runAction(() =>
-                              post(`/tasks/${activeTask.id}/complete`, {
-                                action: 'none',
-                                message: `feat: task ${activeTask.title}`,
-                              }),
+                            void runAction(
+                              () =>
+                                post(`/tasks/${activeTask.id}/complete`, {
+                                  action: 'none',
+                                  message: `feat: task ${activeTask.title}`,
+                                }),
+                              '任务已完成',
                             )
                           }
                         >
@@ -490,10 +543,12 @@ export function MailInbox({
                           className="button primary small"
                           disabled={busy}
                           onClick={() =>
-                            void runAction(() =>
-                              post(`/tasks/${activeTask.id}/run`, {
-                                projectDir: activeTask.projectDir || activeProjectDir,
-                              }),
+                            void runAction(
+                              () =>
+                                post(`/tasks/${activeTask.id}/run`, {
+                                  projectDir: activeTask.projectDir || activeProjectDir,
+                                }),
+                              '已重新运行任务',
                             )
                           }
                         >

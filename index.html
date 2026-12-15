@@ -10,8 +10,11 @@
         try {
           var theme = localStorage.getItem('loom.theme');
           if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+          var isDark = theme === 'dark' || (theme !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', isDark ? '#181817' : '#faf9f5');
           var size = parseInt(localStorage.getItem('loom.textSize') || '100', 10);
-          if (size >= 100) document.documentElement.style.setProperty('--zoom', String(size / 100));
+          if (size >= 100 && size <= 200) document.documentElement.style.setProperty('--zoom', String(size / 100));
         } catch (e) {}
       })();
     </script>

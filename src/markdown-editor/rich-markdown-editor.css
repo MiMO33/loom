@@ -882,8 +882,8 @@
 }
 
 .orca-doc-modal {
-  width: min(980px, 94vw);
-  height: min(760px, 88vh);
+  width: min(980px, calc(94vw / var(--zoom, 1)));
+  height: min(760px, calc(88vh / var(--zoom, 1)));
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 10px;

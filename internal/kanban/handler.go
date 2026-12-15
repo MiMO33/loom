@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +25,7 @@ type DesktopBridge interface {
 	OpenURL(url string) error
 	ShowMainView(view string)
 	ShowTask(taskID string)
+	ShowPanel(tab string)
 	HidePanel()
 	FitPanel(height int)
 	Copy(text string) bool
@@ -1253,17 +1255,24 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 		var in struct {
 			URL string `json:"url"`
 		}
-		if err := decodeBody(r, &in); err != nil || in.URL == "" {
+		if err := decodeBody(r, &in); err != nil {
 			writeErr(w, Fail("URL 无效", http.StatusBadRequest))
 			return
 		}
+		// 仅允许打开带有效主机的 http / https 链接，阻止 file:// 等本地 scheme。
+		parsed, err := url.Parse(strings.TrimSpace(in.URL))
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			writeErr(w, Fail("仅支持打开 http 或 https 链接", http.StatusBadRequest))
+			return
+		}
+		targetURL := parsed.String()
 		if desktop != nil {
-			if err := desktop.OpenURL(in.URL); err == nil {
+			if err := desktop.OpenURL(targetURL); err == nil {
 				writeJSON(w, http.StatusOK, map[string]bool{"opened": true})
 				return
 			}
 		}
-		if err := exec.Command("open", in.URL).Run(); err != nil {
+		if err := exec.Command("open", targetURL).Run(); err != nil {
 			writeErr(w, err)
 			return
 		}
@@ -1310,6 +1319,20 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 			} else {
 				desktop.ShowMainView(view)
 			}
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/panel/show", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Tab string `json:"tab"`
+		}
+		if err := decodeBody(r, &in); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if desktop != nil {
+			desktop.ShowPanel(strings.TrimSpace(in.Tab))
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})

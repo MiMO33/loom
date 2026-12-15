@@ -3,27 +3,26 @@
 package gui
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 var heldInstance *os.File
 
-func instanceLock(dir, exe string) string {
-	if r, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = r
-	}
-	if strings.Contains(filepath.ToSlash(exe), ".app/Contents/MacOS/") {
-		exe = "installed"
-	}
-	sum := sha256.Sum256([]byte(dir + "\x00" + exe))
+func instanceLock(dir string) string {
+	// 同一数据目录下的 loom.app 与 CLI 二进制共享单实例锁，确保 `loom panel` 等跨入口命令交接给运行中实例。
+	sum := sha256.Sum256([]byte(filepath.Clean(dir)))
 	return filepath.Join(dir, "app-"+hex.EncodeToString(sum[:6])+".lock")
 }
 
@@ -73,12 +72,29 @@ func holdInstance(path string) (bool, error) {
 	return true, nil
 }
 
-func runningAlready(dataDir string, openWeb bool) bool {
-	exe, err := os.Executable()
+func notifyRunningPanel(baseURL, tab string) {
+	payload, err := json.Marshal(map[string]string{"tab": tab})
 	if err != nil {
-		return false
+		return
 	}
-	lock := instanceLock(dataDir, exe)
+	target := strings.TrimRight(baseURL, "/") + "/api/panel/show"
+	req, err := http.NewRequest(http.MethodPost, target, bytes.NewReader(payload))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Agent-Kanban", "1")
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Println("loom panel handover:", err)
+		return
+	}
+	_ = resp.Body.Close()
+}
+
+func runningAlready(dataDir string, openWeb bool) bool {
+	lock := instanceLock(dataDir)
 	held, err := holdInstance(lock)
 	if err != nil {
 		log.Println("loom instance lock:", err)
@@ -88,7 +104,9 @@ func runningAlready(dataDir string, openWeb bool) bool {
 		return false
 	}
 	log.Println("loom is running already; handing over to it")
-	if openWeb {
+	if OpenPanel {
+		notifyRunningPanel(readInstanceURL(dataDir), OpenPanelTab)
+	} else if openWeb {
 		_ = exec.Command("open", readInstanceURL(dataDir)).Run()
 	}
 	return true

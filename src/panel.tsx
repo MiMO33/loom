@@ -227,8 +227,8 @@ export function TrayPanel() {
           <button
             type="button"
             className="panel-icon-btn"
-            title="打开主窗口"
-            aria-label="打开主窗口"
+            title="在浏览器中打开 Loom"
+            aria-label="在浏览器中打开 Loom"
             onClick={() => void openMainFromPanel({ view: tab === 'board' ? 'board' : 'inbox' })}
           >
             <ExternalLink size={13.5} />

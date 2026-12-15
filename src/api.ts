@@ -12,12 +12,6 @@ export const post = <T>(path: string, body: unknown = {}) => api<T>(path, { meth
 
 export const removeTask = (id: string) => api<{ deleted: boolean }>(`/tasks/${id}`, { method: 'DELETE' });
 
-export const openTaskWindow = (id: string) =>
-  post<{ opened: boolean; url: string }>(`/tasks/${encodeURIComponent(id)}/window`);
-
-export const closeTaskWindow = (id: string) =>
-  api<{ closed: boolean }>(`/tasks/${encodeURIComponent(id)}/window`, { method: 'DELETE' });
-
 export const openMainFromPanel = (opts: { view?: string; taskId?: string } = {}) =>
   post<{ ok: boolean }>('/panel/open-main', opts);
 

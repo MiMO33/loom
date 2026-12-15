@@ -3,8 +3,6 @@
 package gui
 
 import (
-	"encoding/json"
-	"fmt"
 	"math"
 	"net/url"
 
@@ -157,20 +155,17 @@ func (h *host) fitPanelSync(page int, z float64) {
 }
 
 func (h *host) ShowMainView(view string) {
-	application.InvokeSync(func() {
-		h.hidePanelSync()
-		h.openMain()
-		if h.main == nil || view == "" {
-			return
-		}
-		switch view {
-		case "settings":
-			h.main.ExecJS("window.dispatchEvent(new CustomEvent('loom:open-settings'))")
-		case "new-task":
-			h.main.ExecJS("window.dispatchEvent(new CustomEvent('loom:create-task'))")
-		case "inbox", "board":
-			b, _ := json.Marshal(view)
-			h.main.ExecJS(fmt.Sprintf("window.dispatchEvent(new CustomEvent('loom:switch-view', { detail: %s }))", string(b)))
-		}
-	})
+	h.HidePanel()
+	target := "/"
+	switch view {
+	case "settings":
+		target = "/?view=settings"
+	case "new-task":
+		target = "/?view=board&create=1"
+	case "board":
+		target = "/?view=board"
+	case "inbox", "":
+		target = "/"
+	}
+	_ = h.OpenURL(h.webURL(target))
 }

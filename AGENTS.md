@@ -15,9 +15,9 @@
 
 Loom 参考 Magpie 的技术栈与桌面壳设计，是一个**仅面向 macOS (`darwin`)** 的原生桌面应用：
 
-- **后端与桌面壳**：Go (`1.26`) + [Wails v3](https://github.com/wailsapp/wails) (`github.com/wailsapp/wails/v3`) + macOS AppKit / Cocoa (`cgo`, `-mmacosx-version-min=12.0`)
-  - `main.go` / `internal/cli`：统一入口，支持直接启动桌面端（`loom` / `loom.app`）、菜单栏驻留（`loom tray`）、弹出状态栏面板（`loom panel [分栏]`）、本地服务（`loom serve`），以及内置 Agent 运行器与 Hook 子命令（`loom runner`、`loom hook`、`loom output`、`loom status`），无需外部 Node 运行时。
-  - `internal/gui`：Wails v3 桌面窗口（`MacTitleBarHiddenInset` + `titlebar_darwin.go` 的原生红绿灯内嵌与 macOS 26 圆角适配）、菜单栏 `SystemTray` 与多分栏悬浮面板（`panel.go`，参考 Magpie 的 `NonActivating` `NSPanel`，包含「收件箱 / 看板 / 预览」三个分栏，其中「预览」分栏内嵌加载本地 `preview-hub` 网页 `http://127.0.0.1:9000`）、Dock 点击重开窗口、`flock` 单实例锁、原生 `NSOpenPanel` 文件夹选择器与剪贴板接口。前端静态资源通过 `//go:embed assets` 内嵌到二进制中，由进程内 `http.Handler` 直接响应。
+- **后端与菜单栏壳**：Go (`1.26`) + [Wails v3](https://github.com/wailsapp/wails) (`github.com/wailsapp/wails/v3`) + macOS AppKit / Cocoa (`cgo`, `-mmacosx-version-min=12.0`)
+  - `main.go` / `internal/cli`：统一入口，支持菜单栏驻留并打开网页（`loom` / `loom.app`）、仅菜单栏驻留（`loom tray`）、弹出状态栏面板（`loom panel [分栏]`）、前台本地服务（`loom serve`），以及内置 Agent 运行器与 Hook 子命令（`loom runner`、`loom hook`、`loom output`、`loom status`），无需外部 Node 运行时。
+  - `internal/gui`：纯 macOS 菜单栏应用（`ActivationPolicyAccessory`，不占 Dock，不创建原生桌面主窗口或独立任务窗口），提供 `SystemTray` 与多分栏悬浮面板（`panel.go`，参考 Magpie 的 `NonActivating` `NSPanel`，包含「收件箱 / 看板 / 预览」三个分栏，其中「预览」分栏内嵌加载本地 `preview-hub` 网页 `http://127.0.0.1:9000`）；打开完整主界面、任务详情、新建任务或设置时统一由系统默认浏览器访问本地网页（默认 `http://127.0.0.1:4310`）。同时保留 `flock` 单实例锁、原生 `NSOpenPanel` 文件夹选择器、系统通知与剪贴板接口。前端静态资源通过 `//go:embed assets` 内嵌到二进制中，由进程内 `http.Handler` 直接响应。
   - `internal/proc`：参考 Magpie 的 `UserPath()`，从 Finder / Dock 启动时自动探测登录 Shell（`zsh` / `bash` / `fish` / `nu`）的 `PATH`（包括 `~/.local/bin`、`/opt/homebrew/bin`、`nvm` 等）与 Agent 环境变量。
   - `internal/kanban`：看板核心存储（`~/.loom/db.json` 原子持久化，兼容自动迁移旧 `~/.agent-kanban` 数据）、Claude Code / Codex / Pi 适配器、tmux 交互与终端唤起、Git 快照/diff/提交/PR、Obsidian 归档。
 - **前端界面**：React 19 + TypeScript (`src/`)，通过 Vite 构建到 `internal/gui/assets/` 并由 Go 编译期嵌入。

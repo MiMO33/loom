@@ -17,7 +17,7 @@ import { ToolMark } from './components';
 export type SettingsTab = 'general' | 'tasks' | 'agents' | 'about';
 
 const SETTINGS_TABS: { id: SettingsTab; label: string; keywords: string }[] = [
-  { id: 'general', label: '常规', keywords: 'general 常规 外观 主题 文字大小 缩放 开机自启 登录 dock 防休眠 休眠 通知 提醒 notification 终端 terminal' },
+  { id: 'general', label: '常规', keywords: 'general 常规 外观 主题 文字大小 缩放 开机自启 登录 防休眠 休眠 通知 提醒 notification 终端 terminal' },
   { id: 'tasks', label: '任务与目录', keywords: 'tasks 任务 目录 默认工具 运行模式 一次性 obsidian 归档 项目目录' },
   { id: 'agents', label: 'Agent 与环境', keywords: 'agents 环境 工具 claude codex pi gemini opencode cursor tmux git gh 路径 executable' },
   { id: 'about', label: '关于', keywords: 'about 关于 版本 数据目录 本地服务 命令行 cli path shell' },
@@ -196,7 +196,6 @@ export function SettingsPage({
 
   const theme = settingsView?.theme || 'system';
   const textSize = settingsView?.textSize || 100;
-  const dock = settingsView?.dock || 'always';
   const awakeVal = !settingsView?.keepAwake ? 'off' : settingsView?.keepAwakeDisplay ? 'display' : 'on';
   const notifyTaskEnd = settingsView?.notifyTaskEnd ?? true;
   const notifyProblem =
@@ -232,11 +231,10 @@ export function SettingsPage({
   const showAppearance = matchesRow('general', '外观 Appearance 跟随系统 浅色 深色 system light dark');
   const showTextSize = matchesRow('general', '文字大小 Text size 100% 110% 125% 150% 缩放 字体大小');
   const showLogin = matchesRow('general', '开机自启 Open at login 登录项 LaunchAgents 自动启动');
-  const showDock = matchesRow('general', '在 Dock 中显示 Show in Dock 隐藏 仅打开窗口时 显示');
   const showKeepAwake = matchesRow('general', '防止休眠 Prevent sleep 保持唤醒 屏幕常亮 caffeinate');
   const showNotifyTaskEnd = matchesRow('general', `任务结束通知 Task completion notification 系统通知 提醒 ${notifyProblem}`);
   const showSessionTerminal = matchesRow('general', `会话终端 Session terminal tmux Terminal iTerm Ghostty Warp kitty ${activeTerminalLabel}`);
-  const generalHasHits = showAppearance || showTextSize || showLogin || showDock || showKeepAwake || showNotifyTaskEnd || showSessionTerminal;
+  const generalHasHits = showAppearance || showTextSize || showLogin || showKeepAwake || showNotifyTaskEnd || showSessionTerminal;
 
   const showDefaultTool = matchesRow('tasks', '默认 Agent 工具 Default agent tool Claude Code Codex Pi Gemini OpenCode Cursor');
   const showDefaultOneShot = matchesRow('tasks', '默认任务类型 一次性任务 持续交流 自动提交并归档 oneShot');
@@ -404,24 +402,6 @@ export function SettingsPage({
                   { value: 'on', label: '开' },
                 ]}
                 onChange={val => void toggleLogin(val === 'on')}
-              />
-            </div>
-          )}
-
-          {showDock && (
-            <div className="magpie-row pref">
-              <div className="who">
-                <div className="name">在 Dock 中显示</div>
-              </div>
-              <Segmented
-                ariaLabel="在 Dock 中显示"
-                value={dock}
-                options={[
-                  { value: 'never', label: '隐藏' },
-                  { value: 'window', label: '仅打开窗口时' },
-                  { value: 'always', label: '显示' },
-                ]}
-                onChange={val => void savePatch({ dock: val })}
               />
             </div>
           )}

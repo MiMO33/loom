@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowUpRight, Check, ChevronsUpDown, ExternalLink, FileText, Folder, FolderOpen, GitBranch, LoaderCircle, MessageSquare, Play, Plus, RefreshCw, Search, Settings as SettingsIcon, Terminal, Trash2, X } from 'lucide-react';
 import type { Board, Health, SettingsView, Task, TaskStatus } from '../shared/types';
 import { toolLabels } from '../shared/types';
-import { api, applyThemeAndZoom, chooseFolder, closeTaskWindow, confirmAction, copyText, date, openTaskWindow, post, removeProject, removeTask, selectProject, setTaskArchived, shortPath } from './api';
+import { api, applyThemeAndZoom, chooseFolder, confirmAction, copyText, date, post, removeProject, removeTask, selectProject, setTaskArchived, shortPath } from './api';
 import { SessionRow, ToolMark } from './components';
 import { TaskEditor } from './editor';
 import { TaskDetail } from './details';
@@ -58,10 +58,14 @@ function MainApp() {
   const [taskWindowId] = useState<string | undefined>(
     () => new URLSearchParams(window.location.search).get('task') || undefined,
   );
-  const [selected, setSelected] = useState<string | undefined>(() =>
-    new URLSearchParams(window.location.search).get('task') || undefined,
-  );
-  const [creating, setCreating] = useState(false);
+  const [selected, setSelected] = useState<string | undefined>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('task') || params.get('open') || undefined;
+  });
+  const [creating, setCreating] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return !params.get('task') && params.get('create') === '1';
+  });
   const [query, setQuery] = useState('');
   const [now, setNow] = useState(Date.now());
   const [toast, setToast] = useState('');
@@ -78,6 +82,15 @@ function MainApp() {
   const selectedTask = board.tasks.find(task => task.id === (taskWindowId || selected));
   const overlayOpen = !taskWindowId && (creating || !!selectedTask);
   const activeProjectDir = board.lastProjectDir || board.projectDirs?.[0] || '';
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('open') || url.searchParams.has('create')) {
+      url.searchParams.delete('open');
+      url.searchParams.delete('create');
+      window.history.replaceState(null, '', url.toString());
+    }
+  }, []);
 
   useEffect(() => {
     if (!taskWindowId) return;
@@ -188,48 +201,11 @@ function MainApp() {
         }
       }
     }
-    function onOpenSettings() {
-      setCreating(false);
-      setSelected(undefined);
-      void refreshSettings();
-      switchView('settings');
-    }
-    function onOpenTask(event: Event) {
-      const taskId = (event as CustomEvent<string>).detail;
-      setCreating(false);
-      switchView('board');
-      if (taskId) {
-        setSelected(taskId);
-      }
-      void refresh();
-    }
-    function onSwitchView(event: Event) {
-      const target = (event as CustomEvent<string>).detail;
-      setCreating(false);
-      setSelected(undefined);
-      if (target === 'inbox' || target === 'board' || target === 'settings') {
-        if (target === 'settings') void refreshSettings();
-        switchView(target);
-      }
-    }
-    function onCreateTask() {
-      setSelected(undefined);
-      switchView('board');
-      setCreating(true);
-    }
     window.addEventListener('keydown', key);
-    window.addEventListener('loom:open-settings', onOpenSettings);
-    window.addEventListener('loom:open-task', onOpenTask);
-    window.addEventListener('loom:switch-view', onSwitchView);
-    window.addEventListener('loom:create-task', onCreateTask);
     return () => {
       window.removeEventListener('keydown', key);
-      window.removeEventListener('loom:open-settings', onOpenSettings);
-      window.removeEventListener('loom:open-task', onOpenTask);
-      window.removeEventListener('loom:switch-view', onSwitchView);
-      window.removeEventListener('loom:create-task', onCreateTask);
     };
-  }, [creating, selected, projectsOpen, contextMenu, view, taskWindowId, refresh, refreshSettings, switchView]);
+  }, [creating, selected, projectsOpen, contextMenu, view, taskWindowId, refreshSettings, switchView]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -285,24 +261,16 @@ function MainApp() {
   function open(task: Task) { setCreating(false); setSelected(task.id); }
   function close() {
     if (taskWindowId) {
-      void closeTaskWindow(taskWindowId)
-        .catch(() => undefined)
-        .finally(() => window.close());
+      window.close();
+      window.location.href = '/?view=board';
       return;
     }
     setCreating(false);
     setSelected(undefined);
   }
-  async function openTaskInNewWindow(task: Task) {
+  function openTaskInNewTab(task: Task) {
     setContextMenu(undefined);
-    try {
-      const result = await openTaskWindow(task.id);
-      if (!result.opened) {
-        window.open(result.url || `/?task=${encodeURIComponent(task.id)}`, '_blank', 'noopener,noreferrer');
-      }
-    } catch (error) {
-      setToast((error as Error).message);
-    }
+    window.open(`/?task=${encodeURIComponent(task.id)}`, '_blank', 'noopener,noreferrer');
   }
   async function run(task: Task) {
     setBusy(task.id);
@@ -456,7 +424,7 @@ function MainApp() {
   }
 
   return <div className={`app-shell ${view === 'inbox' ? 'is-inbox' : ''}`}>
-    <header className="app-header" style={{ '--wails-draggable': 'drag' } as React.CSSProperties}>
+    <header className="app-header">
       <div className="header-left">
         <div className="brand">
           <img className="brand-logo" src="/logo.png" alt="" aria-hidden="true" draggable={false} />
@@ -466,7 +434,6 @@ function MainApp() {
         <div
           className="environment-wrap project-switcher"
           ref={projectsWrapRef}
-          style={{ '--wails-draggable': 'no-drag' } as React.CSSProperties}
         >
           <button
             type="button"
@@ -541,7 +508,7 @@ function MainApp() {
           )}
         </div>
       </div>
-      <nav className="header-nav" aria-label="主视图切换" style={{ '--wails-draggable': 'no-drag' } as React.CSSProperties}>
+      <nav className="header-nav" aria-label="主视图切换">
         <button
           type="button"
           className={view === 'inbox' ? 'on' : ''}
@@ -573,7 +540,7 @@ function MainApp() {
           设置
         </button>
       </nav>
-      <div className="header-actions" style={{ '--wails-draggable': 'no-drag' } as React.CSSProperties}>
+      <div className="header-actions">
         {view === 'board' && (
           <label className="search-field"><Search size={13} /><input aria-label="搜索任务" placeholder="搜索任务…" value={query} onChange={event => setQuery(event.target.value)} />{query && <button className="icon-button" aria-label="清空搜索" onClick={() => setQuery('')}><X size={12} /></button>}</label>
         )}
@@ -939,10 +906,10 @@ function MainApp() {
           type="button"
           role="menuitem"
           className="task-context-menu-item"
-          onClick={() => void openTaskInNewWindow(contextMenu.task)}
+          onClick={() => openTaskInNewTab(contextMenu.task)}
         >
           <ExternalLink size={13} />
-          <span>在新窗口打开</span>
+          <span>在新标签页打开</span>
         </button>
         <button
           type="button"

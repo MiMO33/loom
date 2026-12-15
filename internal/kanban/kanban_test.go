@@ -721,9 +721,6 @@ func TestSettingsAPIAndTaskDefaults(t *testing.T) {
 }
 
 type mockDesktopBridge struct {
-	openedID    string
-	openedTitle string
-	closedIDs   []string
 	shownView   string
 	shownTaskID string
 	panelHidden bool
@@ -733,59 +730,13 @@ type mockDesktopBridge struct {
 func (m *mockDesktopBridge) ChooseFolder(string) (string, error) { return "", nil }
 func (m *mockDesktopBridge) OpenFolder(string) error             { return nil }
 func (m *mockDesktopBridge) OpenURL(string) error                { return nil }
-func (m *mockDesktopBridge) OpenTaskWindow(taskID, title string) error {
-	m.openedID = taskID
-	m.openedTitle = title
-	return nil
-}
-func (m *mockDesktopBridge) CloseTaskWindow(taskID string) {
-	m.closedIDs = append(m.closedIDs, taskID)
-}
-func (m *mockDesktopBridge) ShowMainView(view string) { m.shownView = view }
-func (m *mockDesktopBridge) ShowTask(taskID string)   { m.shownTaskID = taskID }
-func (m *mockDesktopBridge) HidePanel()               { m.panelHidden = true }
-func (m *mockDesktopBridge) FitPanel(height int)      { m.panelHeight = height }
-func (m *mockDesktopBridge) Copy(string) bool         { return true }
-func (m *mockDesktopBridge) ApplySettings(Settings)   {}
-func (m *mockDesktopBridge) NotifyProblem() string    { return "" }
-
-func TestTaskWindowAPI(t *testing.T) {
-	e := setupTest(t, false)
-	task := e.createTask(DraftInput{Title: "新窗口打开测试任务", OneShot: true})
-
-	// 1. Headless/browser fallback when desktop bridge is nil
-	st, res := e.request("POST", "/tasks/"+task.ID+"/window", nil)
-	if st != 200 || res["opened"] != false || res["url"] != "/?task="+task.ID {
-		t.Fatalf("expected opened=false fallback, got status=%d body=%v", st, res)
-	}
-
-	// 2. Non-existent task returns 404
-	if st404, _ := e.request("POST", "/tasks/not-found/window", nil); st404 != 404 {
-		t.Fatalf("expected 404 for unknown task window, got %d", st404)
-	}
-
-	// 3. Desktop bridge opens and closes task window
-	mock := &mockDesktopBridge{}
-	desktopSrv := httptest.NewServer(NewAPIHandler(e.manager, mock))
-	defer desktopSrv.Close()
-	e.srv = desktopSrv
-
-	st, res = e.request("POST", "/tasks/"+task.ID+"/window", nil)
-	if st != 200 || res["opened"] != true || mock.openedID != task.ID || mock.openedTitle != "新窗口打开测试任务" {
-		t.Fatalf("expected desktop OpenTaskWindow call, got status=%d body=%v mock=%+v", st, res, mock)
-	}
-
-	st, res = e.request("DELETE", "/tasks/"+task.ID+"/window", nil)
-	if st != 200 || res["closed"] != true || len(mock.closedIDs) != 1 || mock.closedIDs[0] != task.ID {
-		t.Fatalf("expected desktop CloseTaskWindow call, got status=%d body=%v mock=%+v", st, res, mock)
-	}
-
-	// 4. Deleting task also closes any open task window
-	st, delRes := e.request("DELETE", "/tasks/"+task.ID, nil)
-	if st != 200 || delRes["deleted"] != true || len(mock.closedIDs) != 2 || mock.closedIDs[1] != task.ID {
-		t.Fatalf("expected task delete to close task window, got status=%d body=%v mock=%+v", st, delRes, mock)
-	}
-}
+func (m *mockDesktopBridge) ShowMainView(view string)            { m.shownView = view }
+func (m *mockDesktopBridge) ShowTask(taskID string)              { m.shownTaskID = taskID }
+func (m *mockDesktopBridge) HidePanel()                          { m.panelHidden = true }
+func (m *mockDesktopBridge) FitPanel(height int)                 { m.panelHeight = height }
+func (m *mockDesktopBridge) Copy(string) bool                    { return true }
+func (m *mockDesktopBridge) ApplySettings(Settings)              {}
+func (m *mockDesktopBridge) NotifyProblem() string               { return "" }
 
 func TestAttachUsesProjectWorkingDir(t *testing.T) {
 	e := setupTest(t, false)

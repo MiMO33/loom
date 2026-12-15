@@ -172,14 +172,6 @@ func (c remoteDesktop) OpenURL(u string) error {
 	return c.callJSON(http.MethodPost, "/open-url", map[string]string{"url": u}, nil)
 }
 
-func (c remoteDesktop) OpenTaskWindow(taskID, title string) error {
-	return c.callJSON(http.MethodPost, "/open-task-window", map[string]string{"taskId": taskID, "title": title}, nil)
-}
-
-func (c remoteDesktop) CloseTaskWindow(taskID string) {
-	_ = c.callJSON(http.MethodPost, "/close-task-window", map[string]string{"taskId": taskID}, nil)
-}
-
 func (c remoteDesktop) ShowMainView(view string) {
 	_ = c.callJSON(http.MethodPost, "/show-main-view", map[string]string{"view": view}, nil)
 }
@@ -348,28 +340,6 @@ func startDevControl(h *host, baseURL string) {
 		writeControlJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
-	mux.HandleFunc("POST /open-task-window", func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			TaskID string `json:"taskId"`
-			Title  string `json:"title"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&in)
-		if err := h.OpenTaskWindow(in.TaskID, in.Title); err != nil {
-			writeControlJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeControlJSON(w, http.StatusOK, map[string]bool{"ok": true})
-	})
-
-	mux.HandleFunc("POST /close-task-window", func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			TaskID string `json:"taskId"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&in)
-		h.CloseTaskWindow(in.TaskID)
-		writeControlJSON(w, http.StatusOK, map[string]bool{"ok": true})
-	})
-
 	mux.HandleFunc("POST /show-main-view", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			View string `json:"view"`
@@ -442,16 +412,8 @@ func startDevControl(h *host, baseURL string) {
 		h.whenReady(func() {
 			application.InvokeAsync(func() {
 				const js = "window.dispatchEvent(new CustomEvent('loom:dev-reload'))"
-				if h.main != nil {
-					h.main.ExecJS(js)
-				}
 				if h.panel != nil {
 					h.panel.ExecJS(js)
-				}
-				for _, win := range h.taskWins {
-					if win != nil {
-						win.ExecJS(js)
-					}
 				}
 			})
 		})

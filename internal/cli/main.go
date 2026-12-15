@@ -71,8 +71,8 @@ func Main(version string) {
 			fmt.Println(`Loom — macOS Agent 任务看板
 
 用法：
-  loom                       启动 macOS 桌面应用
-  loom tray                  仅启动菜单栏图标
+  loom                       启动菜单栏应用并在浏览器打开网页
+  loom tray                  仅启动菜单栏图标与悬浮面板
   loom panel [分栏]          启动菜单栏并弹出多分栏面板
   loom serve                 仅在前台运行本地 HTTP 服务
   loom output <文件路径...>  在 Agent 任务环境中回报产物文件

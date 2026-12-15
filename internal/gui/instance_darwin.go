@@ -27,6 +27,31 @@ func instanceLock(dir, exe string) string {
 	return filepath.Join(dir, "app-"+hex.EncodeToString(sum[:6])+".lock")
 }
 
+func instanceURLFile(dir string) string {
+	return filepath.Join(dir, "server.url")
+}
+
+func writeInstanceURL(dir, u string) {
+	_ = os.MkdirAll(dir, 0o700)
+	_ = os.WriteFile(instanceURLFile(dir), []byte(strings.TrimSpace(u)+"\n"), 0o600)
+}
+
+func clearInstanceURL(dir string) {
+	_ = os.Remove(instanceURLFile(dir))
+}
+
+func readInstanceURL(dir string) string {
+	b, err := os.ReadFile(instanceURLFile(dir))
+	if err != nil {
+		return "http://127.0.0.1:4310"
+	}
+	u := strings.TrimSpace(string(b))
+	if u == "" {
+		return "http://127.0.0.1:4310"
+	}
+	return u
+}
+
 func holdInstance(path string) (bool, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return false, err
@@ -48,7 +73,7 @@ func holdInstance(path string) (bool, error) {
 	return true, nil
 }
 
-func runningAlready(dataDir string) bool {
+func runningAlready(dataDir string, openWeb bool) bool {
 	exe, err := os.Executable()
 	if err != nil {
 		return false
@@ -63,8 +88,8 @@ func runningAlready(dataDir string) bool {
 		return false
 	}
 	log.Println("loom is running already; handing over to it")
-	if strings.Contains(filepath.ToSlash(exe), ".app/Contents/MacOS/") {
-		_ = exec.Command("open", "-b", "com.loom.app").Run()
+	if openWeb {
+		_ = exec.Command("open", readInstanceURL(dataDir)).Run()
 	}
 	return true
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,8 +22,6 @@ type DesktopBridge interface {
 	ChooseFolder(title string) (string, error)
 	OpenFolder(path string) error
 	OpenURL(url string) error
-	OpenTaskWindow(taskID, title string) error
-	CloseTaskWindow(taskID string)
 	ShowMainView(view string)
 	ShowTask(taskID string)
 	HidePanel()
@@ -570,53 +567,11 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 			writeErr(w, err)
 			return
 		}
-		taskID := task.ID
 		if err := manager.Delete(task); err != nil {
 			writeErr(w, err)
 			return
 		}
-		if desktop != nil {
-			desktop.CloseTaskWindow(taskID)
-		}
 		writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
-	})
-
-	mux.HandleFunc("POST /api/tasks/{id}/window", func(w http.ResponseWriter, r *http.Request) {
-		manager.Lock()
-		task, err := manager.Store.Task(r.PathValue("id"))
-		if err != nil {
-			manager.Unlock()
-			writeErr(w, err)
-			return
-		}
-		taskID := task.ID
-		title := task.Title
-		manager.Unlock()
-
-		targetURL := "/?task=" + url.QueryEscape(taskID)
-		if desktop != nil {
-			if err := desktop.OpenTaskWindow(taskID, title); err != nil {
-				writeErr(w, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, map[string]any{"opened": true, "url": targetURL})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"opened": false, "url": targetURL})
-	})
-
-	mux.HandleFunc("DELETE /api/tasks/{id}/window", func(w http.ResponseWriter, r *http.Request) {
-		taskID := strings.TrimSpace(r.PathValue("id"))
-		if taskID == "" {
-			writeErr(w, Fail("任务 ID 无效", http.StatusBadRequest))
-			return
-		}
-		if desktop != nil {
-			desktop.CloseTaskWindow(taskID)
-			writeJSON(w, http.StatusOK, map[string]bool{"closed": true})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]bool{"closed": false})
 	})
 
 	mux.HandleFunc("POST /api/tasks/{id}/files", func(w http.ResponseWriter, r *http.Request) {

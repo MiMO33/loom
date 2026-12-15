@@ -89,8 +89,7 @@ fieldset { padding: 0; border: 0; margin: 0; }
 legend { padding: 0; margin-bottom: 8px; color: var(--ink-secondary); font-size: 12.5px; font-weight: 500; line-height: 1.4; }
 
 .app-shell { min-width: 0; width: 100%; overflow-x: hidden; min-height: 100vh; padding: 0 28px 26px; }
-.app-header { position: relative; display: flex; align-items: center; justify-content: space-between; height: calc(50px / var(--zoom, 1)); margin: 0 -28px 18px; padding: calc(2px / var(--zoom, 1)) 28px 0 calc(88px / var(--zoom, 1)); gap: 16px; border-bottom: 1px solid var(--line); user-select: none; -webkit-user-select: none; --wails-draggable: drag; }
-button, a, input, textarea, select, [role="button"], .environment-panel { --wails-draggable: no-drag; }
+.app-header { position: relative; display: flex; align-items: center; justify-content: space-between; height: 52px; margin: 0 -28px 18px; padding: 0 28px; gap: 16px; border-bottom: 1px solid var(--line); user-select: none; -webkit-user-select: none; }
 
 .header-left { display: flex; align-items: center; gap: 12px; min-width: 0; max-width: calc(50% - 168px); }
 .header-divider { width: 1px; height: 16px; background: var(--line-strong); flex-shrink: 0; }
@@ -347,22 +346,12 @@ h1 { font-family: Georgia, "Songti SC", "STSong", serif; font-size: 16.5px; font
 }
 
 .task-window-shell .drawer-heading {
-  padding-top: calc(42px / var(--zoom, 1));
-  user-select: none;
-  -webkit-user-select: none;
-  --wails-draggable: drag;
-}
-
-.task-window-shell .drawer-heading h2 {
-  user-select: text;
-  -webkit-user-select: text;
-  --wails-draggable: no-drag;
+  padding-top: 18px;
 }
 
 .task-window-banner {
   margin: 0;
   border-radius: 0;
-  padding-top: calc(40px / var(--zoom, 1));
 }
 
 .task-window-empty {
@@ -374,9 +363,6 @@ h1 { font-family: Georgia, "Songti SC", "STSong", serif; font-size: 16.5px; font
   gap: 12px;
   color: var(--muted);
   padding: 24px;
-  user-select: none;
-  -webkit-user-select: none;
-  --wails-draggable: drag;
 }
 
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 24px 0 12px; }
@@ -652,7 +638,7 @@ h1 { font-family: Georgia, "Songti SC", "STSong", serif; font-size: 16.5px; font
 .header-nav {
   position: absolute;
   left: 50%;
-  top: calc(50% + 1px / var(--zoom, 1));
+  top: 50%;
   transform: translate(-50%, -50%);
   display: inline-flex;
   padding: 2px;
@@ -1548,7 +1534,7 @@ h1 { font-family: Georgia, "Songti SC", "STSong", serif; font-size: 16.5px; font
   gap: 8px;
 }
 
-@media (min-width: 1600px) { .app-shell { padding: 0 40px 36px; } .app-shell.is-inbox { padding-bottom: 0; } .inbox-shell { margin: 0 -40px; } .board { gap: 24px; } .task-card { padding: 15px 17px 0; } .app-header { height: calc(50px / var(--zoom, 1)); margin: 0 -40px 22px; padding: calc(2px / var(--zoom, 1)) 40px 0 calc(88px / var(--zoom, 1)); } .app-shell.is-inbox .app-header { margin-bottom: 0; } .card-description { font-size: 13px; } }
+@media (min-width: 1600px) { .app-shell { padding: 0 40px 36px; } .app-shell.is-inbox { padding-bottom: 0; } .inbox-shell { margin: 0 -40px; } .board { gap: 24px; } .task-card { padding: 15px 17px 0; } .app-header { height: 52px; margin: 0 -40px 22px; padding: 0 40px; } .app-shell.is-inbox .app-header { margin-bottom: 0; } .card-description { font-size: 13px; } }
 
 /* ---- 状态栏多分栏面板（参考 Magpie panel + ptabs） ---- */
 body.is-panel {

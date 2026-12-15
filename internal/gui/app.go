@@ -4,7 +4,6 @@ package gui
 
 import (
 	"embed"
-	"encoding/json"
 	"fmt"
 	"io/fs"
 	"log"
@@ -16,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -46,12 +44,10 @@ func appIconFor() []byte {
 type host struct {
 	app            *application.App
 	panel          *application.WebviewWindow
-	main           *application.WebviewWindow
-	taskWins       map[string]*application.WebviewWindow
 	tray           *application.SystemTray
 	manager        *kanban.Manager
 	notifier       *notifier
-	closing        atomic.Bool
+	baseURL        string
 	ready          chan struct{}
 	once           sync.Once
 	settingsMu     sync.RWMutex
@@ -90,93 +86,36 @@ func (h *host) whenReady(fn func()) {
 	}()
 }
 
-func (h *host) anyWindowOpen() bool {
-	return application.InvokeSyncWithResult(func() bool {
-		if h.main != nil && windowOpen(h.main) {
-			return true
-		}
-		for _, w := range h.taskWins {
-			if w != nil && windowOpen(w) {
-				return true
-			}
-		}
-		return false
-	})
+func (h *host) webURL(pathAndQuery string) string {
+	base := strings.TrimRight(h.baseURL, "/")
+	if base == "" {
+		base = "http://127.0.0.1:4310"
+	}
+	if pathAndQuery == "" || pathAndQuery == "/" {
+		return base + "/"
+	}
+	if !strings.HasPrefix(pathAndQuery, "/") {
+		pathAndQuery = "/" + pathAndQuery
+	}
+	return base + pathAndQuery
 }
 
 func (h *host) ShowMain() {
-	application.InvokeSync(func() {
-		h.hidePanelSync()
-		h.openMain()
-	})
+	h.ShowMainView("")
 }
 
 func (h *host) ShowTask(taskID string) {
-	application.InvokeSync(func() {
-		h.hidePanelSync()
-		if taskID != "" {
-			if w := h.taskWins[taskID]; w != nil && windowOpen(w) {
-				h.syncDock(true)
-				showHere(w)
-				return
-			}
-		}
-		h.openMain()
-		if h.main != nil && taskID != "" {
-			b, _ := json.Marshal(taskID)
-			h.main.ExecJS(fmt.Sprintf("window.dispatchEvent(new CustomEvent('loom:open-task', { detail: %s }))", string(b)))
-		}
-	})
-}
-
-func (h *host) openMain() {
-	h.closing.Store(false)
-	if h.main == nil {
-		return
+	h.HidePanel()
+	target := "/"
+	if id := strings.TrimSpace(taskID); id != "" {
+		target = "/?view=board&open=" + url.QueryEscape(id)
 	}
-	h.syncDock(true)
-	showHere(h.main)
-}
-
-func (h *host) reopenMain() {
-	if h.main == nil || !windowOpen(h.main) {
-		h.openMain()
-		return
-	}
-	h.closing.Store(false)
-	activateApp()
-}
-
-func (h *host) hideMain() {
-	application.InvokeSync(func() {
-		if h.main != nil {
-			h.main.Hide()
-		}
-	})
-	h.syncDock(h.anyWindowOpen())
-}
-
-func (h *host) syncDock(shown bool) {
-	dockMode := h.currentSettings().Dock
-	full := application.InvokeSyncWithResult(func() bool {
-		if h.main != nil && h.main.IsFullscreen() {
-			return true
-		}
-		for _, w := range h.taskWins {
-			if w != nil && w.IsFullscreen() {
-				return true
-			}
-		}
-		return false
-	})
-	inDock := dockMode == "always" || (dockMode == "window" && shown) || full
-	setDockVisible(inDock, shown)
+	_ = h.OpenURL(h.webURL(target))
 }
 
 func (h *host) ApplySettings(s kanban.Settings) {
 	s = s.Normalized()
 	h.setCachedSettings(s)
-	setWindowZoom(h.main, s.TextSize)
 	setWindowZoom(h.panel, s.TextSize)
 	z := zoomFactor(s.TextSize)
 	application.InvokeSync(func() {
@@ -184,18 +123,6 @@ func (h *host) ApplySettings(s kanban.Settings) {
 			h.fitPanelSync(h.panelPage, z)
 		}
 	})
-	for _, w := range application.InvokeSyncWithResult(func() []*application.WebviewWindow {
-		wins := make([]*application.WebviewWindow, 0, len(h.taskWins))
-		for _, w := range h.taskWins {
-			if w != nil {
-				wins = append(wins, w)
-			}
-		}
-		return wins
-	}) {
-		setWindowZoom(w, s.TextSize)
-	}
-	h.syncDock(h.anyWindowOpen())
 	if h.notifier != nil && s.NotifyTaskEnd != nil && *s.NotifyTaskEnd {
 		go h.notifier.allowed()
 	}
@@ -208,154 +135,26 @@ func (h *host) NotifyProblem() string {
 	return h.notifier.problem()
 }
 
-func (h *host) leaveFullscreenThenHide() {
-	h.closing.Store(true)
-	application.InvokeSync(func() {
-		if h.main != nil {
-			h.main.UnFullscreen()
-		}
-	})
-	time.AfterFunc(3*time.Second, func() {
-		if h.closing.Swap(false) {
-			application.InvokeAsync(h.hideMain)
-		}
-	})
-}
-
 func (h *host) ChooseFolder(title string) (string, error) {
+	application.InvokeSync(activateApp)
 	d := h.app.Dialog.OpenFile().
 		CanChooseDirectories(true).
 		CanChooseFiles(false).
 		CanCreateDirectories(true).
 		SetTitle(title)
-	if w := application.InvokeSyncWithResult(func() *application.WebviewWindow {
-		if cur, ok := h.app.Window.Current().(*application.WebviewWindow); ok && cur != nil {
-			return cur
-		}
-		return h.main
-	}); w != nil {
-		d.AttachToWindow(w)
-	}
 	return d.PromptForSingleSelection()
-}
-
-func (h *host) OpenTaskWindow(taskID, title string) error {
-	if h.app == nil {
-		return fmt.Errorf("桌面窗口未初始化")
-	}
-	winTitle := strings.TrimSpace(title)
-	if winTitle == "" {
-		winTitle = "Loom · 任务详情"
-	} else {
-		winTitle = winTitle + " · Loom"
-	}
-	initCur := h.currentSettings()
-	textSize := initCur.TextSize
-	theme := initCur.Theme
-	application.InvokeSync(func() {
-		if h.taskWins == nil {
-			h.taskWins = make(map[string]*application.WebviewWindow)
-		}
-		if existing := h.taskWins[taskID]; existing != nil {
-			existing.SetTitle(winTitle)
-			h.syncDock(true)
-			showHere(existing)
-			return
-		}
-		bg := application.NewRGB(250, 249, 245)
-		if theme == "dark" {
-			bg = application.NewRGB(24, 24, 23)
-		}
-		w := h.app.Window.NewWithOptions(application.WebviewWindowOptions{
-			Name:             "task-" + taskID,
-			Title:            winTitle,
-			URL:              "/?task=" + url.QueryEscape(taskID),
-			Width:            980,
-			Height:           760,
-			MinWidth:         680,
-			MinHeight:        480,
-			Hidden:           true,
-			BackgroundColour: bg,
-			Mac: application.MacWindow{
-				TitleBar:           application.MacTitleBarHiddenInset,
-				CollectionBehavior: application.MacWindowCollectionBehaviorMoveToActiveSpace,
-			},
-		})
-		h.taskWins[taskID] = w
-		w.RegisterHook(events.Common.WindowClosing, func(*application.WindowEvent) {
-			if h.taskWins[taskID] == w {
-				delete(h.taskWins, taskID)
-			}
-			application.InvokeAsync(func() {
-				h.syncDock(h.anyWindowOpen())
-			})
-		})
-		plainTitlebar(w)
-		setWindowZoom(w, textSize)
-		h.syncDock(true)
-		showHere(w)
-	})
-	return nil
-}
-
-func (h *host) CloseTaskWindow(taskID string) {
-	if h.app == nil {
-		return
-	}
-	application.InvokeSync(func() {
-		w := h.taskWins[taskID]
-		if w == nil {
-			return
-		}
-		delete(h.taskWins, taskID)
-		w.Close()
-	})
-	h.syncDock(h.anyWindowOpen())
 }
 
 func (h *host) OpenFolder(path string) error {
 	return h.app.Env.OpenFileManager(path, false)
 }
 
-func (h *host) OpenURL(url string) error {
-	return h.app.Browser.OpenURL(url)
+func (h *host) OpenURL(u string) error {
+	return h.app.Browser.OpenURL(u)
 }
 
 func (h *host) Copy(text string) bool {
 	return h.app.Clipboard.SetText(text)
-}
-
-func (h *host) makeMain() *application.WebviewWindow {
-	w := h.app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name:             "main",
-		Title:            "Loom",
-		URL:              "/",
-		Width:            1320,
-		Height:           840,
-		MinWidth:         1060,
-		MinHeight:        640,
-		Hidden:           true,
-		BackgroundColour: application.NewRGB(250, 249, 245),
-		Mac: application.MacWindow{
-			TitleBar: application.MacTitleBarHiddenInset,
-			CollectionBehavior: application.MacWindowCollectionBehaviorMoveToActiveSpace |
-				application.MacWindowCollectionBehaviorFullScreenPrimary,
-		},
-	})
-	w.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		e.Cancel()
-		if w.IsFullscreen() {
-			h.leaveFullscreenThenHide()
-			return
-		}
-		h.hideMain()
-	})
-	w.OnWindowEvent(events.Mac.WindowDidExitFullScreen, func(*application.WindowEvent) {
-		if h.closing.Swap(false) {
-			h.hideMain()
-		}
-	})
-	return w
 }
 
 func CombinedHandler(apiHandler http.Handler) http.Handler {
@@ -410,14 +209,15 @@ func listenLoopback() (net.Listener, int, error) {
 	return ln, ln.Addr().(*net.TCPAddr).Port, nil
 }
 
-// Run starts the macOS desktop application (Wails v3 window + menu bar tray + local hook server).
-func Run(version string, showMain bool) error {
+// Run starts the macOS menu bar application (SystemTray + quick panel + local Web server).
+// When openWeb is true, the default browser opens the Loom web page once started.
+func Run(version string, openWeb bool) error {
 	if devRole() == "backend" {
 		return runDevBackend(version)
 	}
 
 	dataDir := kanban.DefaultDataDir()
-	if runningAlready(dataDir) {
+	if runningAlready(dataDir, openWeb) {
 		return nil
 	}
 
@@ -426,6 +226,7 @@ func Run(version string, showMain bool) error {
 		return err
 	}
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+	writeInstanceURL(dataDir, baseURL)
 	cwd, _ := os.Getwd()
 
 	var manager *kanban.Manager
@@ -448,6 +249,7 @@ func Run(version string, showMain bool) error {
 
 	h := &host{
 		manager: manager,
+		baseURL: baseURL,
 		ready:   make(chan struct{}),
 	}
 	h.notifier = &notifier{h: h}
@@ -477,8 +279,9 @@ func Run(version string, showMain bool) error {
 		Description: "macOS Agent 任务看板",
 		Icon:        appIconFor(),
 		Assets:      application.AssetOptions{Handler: kanban.OwnWindow(handler)},
-		Mac:         application.MacOptions{ActivationPolicy: application.ActivationPolicyRegular},
+		Mac:         application.MacOptions{ActivationPolicy: application.ActivationPolicyAccessory},
 		OnShutdown: func() {
+			clearInstanceURL(dataDir)
 			if manager != nil {
 				manager.Close()
 			}
@@ -489,19 +292,15 @@ func Run(version string, showMain bool) error {
 		},
 	})
 
-	appMenu := application.DefaultApplicationMenu()
-	h.app.Menu.Set(appMenu)
-
 	h.app.Event.RegisterApplicationEventHook(events.Mac.ApplicationShouldHandleReopen, func(e *application.ApplicationEvent) {
-		application.InvokeSync(h.reopenMain)
+		h.ShowMain()
 		e.Cancel()
 	})
 
 	h.panel = h.makePanel()
-	h.main = h.makeMain()
 
 	menu := h.app.NewMenu()
-	menu.Add("打开 Loom").OnClick(func(*application.Context) { h.ShowMain() })
+	menu.Add("打开 Loom 网页").OnClick(func(*application.Context) { h.ShowMain() })
 	menu.Add("设置…").OnClick(func(*application.Context) {
 		h.ShowMainView("settings")
 	})
@@ -561,7 +360,6 @@ func Run(version string, showMain bool) error {
 	}()
 
 	h.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
-		plainTitlebar(h.main)
 		configurePanelWebView(h.panel)
 		var initSettings kanban.Settings
 		if manager != nil {
@@ -574,7 +372,6 @@ func Run(version string, showMain bool) error {
 		} else {
 			initSettings = h.currentSettings()
 		}
-		setWindowZoom(h.main, initSettings.TextSize)
 		setWindowZoom(h.panel, initSettings.TextSize)
 		initZoom := zoomFactor(initSettings.TextSize)
 		application.InvokeSync(func() {
@@ -582,14 +379,13 @@ func Run(version string, showMain bool) error {
 				h.fitPanelSync(panelStart, initZoom)
 			}
 		})
-		h.syncDock(showMain)
 		h.once.Do(func() { close(h.ready) })
 		if initSettings.NotifyTaskEnd != nil && *initSettings.NotifyTaskEnd {
 			go h.notifier.allowed()
 		}
 	})
 
-	if showMain {
+	if openWeb {
 		h.whenReady(func() { h.ShowMain() })
 	}
 	if OpenPanel {

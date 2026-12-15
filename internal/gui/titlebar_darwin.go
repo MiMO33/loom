@@ -141,19 +141,41 @@ static BOOL designOf26(void) {
 	return NO;
 }
 
+static WKWebView *openNewTabInBrowser(id self, SEL _cmd, WKWebView *webView, WKWebViewConfiguration *configuration, WKNavigationAction *navigationAction, WKWindowFeatures *windowFeatures) {
+	NSURL *url = navigationAction.request.URL;
+	if (url != nil) {
+		NSString *scheme = url.scheme.lowercaseString;
+		if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) {
+			[[NSWorkspace sharedWorkspace] openURL:url];
+		}
+	}
+	return nil;
+}
+
+static void attachWebDelegates(NSWindow *w) {
+	if (w == nil) return;
+	id d = w.delegate;
+	if (d == nil) return;
+	Class cls = [d class];
+	SEL alertSel = @selector(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:);
+	if (![d respondsToSelector:alertSel])
+		class_addMethod(cls, alertSel, (IMP)runJSAlert, protocol_getMethodDescription(@protocol(WKUIDelegate), alertSel, NO, YES).types);
+	SEL confirmSel = @selector(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:);
+	if (![d respondsToSelector:confirmSel])
+		class_addMethod(cls, confirmSel, (IMP)runJSConfirm, protocol_getMethodDescription(@protocol(WKUIDelegate), confirmSel, NO, YES).types);
+	SEL createSel = @selector(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:);
+	if (![d respondsToSelector:createSel])
+		class_addMethod(cls, createSel, (IMP)openNewTabInBrowser, protocol_getMethodDescription(@protocol(WKUIDelegate), createSel, NO, YES).types);
+}
+
+static void setupPanelWebView(void *p) {
+	attachWebDelegates((NSWindow *)p);
+}
+
 static void insetLights(void *p) {
 	NSWindow *w = (NSWindow *)p;
 	if (w == nil) return;
-	id d = w.delegate;
-	if (d != nil) {
-		Class cls = [d class];
-		SEL alertSel = @selector(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:);
-		if (![d respondsToSelector:alertSel])
-			class_addMethod(cls, alertSel, (IMP)runJSAlert, protocol_getMethodDescription(@protocol(WKUIDelegate), alertSel, NO, YES).types);
-		SEL confirmSel = @selector(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:);
-		if (![d respondsToSelector:confirmSel])
-			class_addMethod(cls, confirmSel, (IMP)runJSConfirm, protocol_getMethodDescription(@protocol(WKUIDelegate), confirmSel, NO, YES).types);
-	}
+	attachWebDelegates(w);
 	if (!designOf26()) return;
 	if (w.toolbar == nil || objc_getAssociatedObject(w, &lightsKey) != nil) return;
 	if (w.windowTitlebarLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft) return;
@@ -185,6 +207,7 @@ static void insetLights(void *p) {
 		[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *e) { return firstPress(e); }];
 	}
 	SEL s = @selector(window:willPositionSheet:usingRect:);
+	id d = w.delegate;
 	if (d != nil && ![d respondsToSelector:s])
 		class_addMethod([d class], s, (IMP)sheetBelowTitlebar, protocol_getMethodDescription(@protocol(NSWindowDelegate), s, NO, YES).types);
 	w.toolbar = nil;
@@ -199,6 +222,17 @@ func plainTitlebar(w *application.WebviewWindow) {
 	application.InvokeSync(func() {
 		if p := w.NativeWindow(); p != nil {
 			C.insetLights(p)
+		}
+	})
+}
+
+func configurePanelWebView(w *application.WebviewWindow) {
+	if w == nil {
+		return
+	}
+	application.InvokeSync(func() {
+		if p := w.NativeWindow(); p != nil {
+			C.setupPanelWebView(p)
 		}
 	})
 }

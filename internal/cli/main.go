@@ -54,6 +54,17 @@ func Main(version string) {
 				os.Exit(1)
 			}
 			return
+		case "panel":
+			proc.UserPath()
+			gui.OpenPanel = true
+			if len(args) > 1 {
+				gui.OpenPanelTab = args[1]
+			}
+			if err := gui.Run(version, false); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
 		case "app", "gui":
 			// Fall through to launch desktop window
 		case "help", "--help", "-h":
@@ -62,6 +73,7 @@ func Main(version string) {
 用法：
   loom                       启动 macOS 桌面应用
   loom tray                  仅启动菜单栏图标
+  loom panel [分栏]          启动菜单栏并弹出多分栏面板
   loom serve                 仅在前台运行本地 HTTP 服务
   loom output <文件路径...>  在 Agent 任务环境中回报产物文件
   loom version               显示版本`)

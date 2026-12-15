@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 func TestCombinedHandlerDevServerProxy(t *testing.T) {
@@ -38,5 +40,31 @@ func TestCombinedHandlerDevServerProxy(t *testing.T) {
 	handler.ServeHTTP(apiRec, apiReq)
 	if apiRec.Code != http.StatusOK || apiRec.Body.String() != "api-ok:/api/state" {
 		t.Fatalf("unexpected api response: status=%d body=%q", apiRec.Code, apiRec.Body.String())
+	}
+}
+
+func TestPanelOptionsAndFrame(t *testing.T) {
+	opts := panelOptions("preview")
+	if opts.URL != "/?mode=panel&tab=preview" {
+		t.Fatalf("unexpected panel URL: %q", opts.URL)
+	}
+	if !opts.Frameless || !opts.AlwaysOnTop || !opts.HideOnEscape || !opts.HideOnFocusLost {
+		t.Fatalf("panel window options missing popover flags: %+v", opts)
+	}
+	if opts.Mac.WindowClass != application.MacWindowClassPanel || !opts.Mac.PanelPreferences.NonActivating {
+		t.Fatalf("expected non-activating mac panel, got %+v", opts.Mac)
+	}
+	wantBehavior := application.MacWindowCollectionBehaviorCanJoinAllSpaces | application.MacWindowCollectionBehaviorFullScreenAuxiliary
+	if opts.Mac.CollectionBehavior&wantBehavior != wantBehavior {
+		t.Fatalf("panel collection behavior missing space flags: %v", opts.Mac.CollectionBehavior)
+	}
+
+	w, h := panelFrame(120, 1.0, 900)
+	if w != panelWidth || h != panelMin {
+		t.Fatalf("expected clamped min frame (%d,%d), got (%d,%d)", panelWidth, panelMin, w, h)
+	}
+	w, h = panelFrame(900, 1.0, 900)
+	if w != panelWidth || h != panelMax {
+		t.Fatalf("expected clamped max frame (%d,%d), got (%d,%d)", panelWidth, panelMax, w, h)
 	}
 }

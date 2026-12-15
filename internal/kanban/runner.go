@@ -558,6 +558,30 @@ func RunFixtureAgent(args []string) int {
 	text := "执行完成，已检查结果。"
 	if archive {
 		text = "# 任务归档\n\n## 结果\n\n已生成报告和输出文件。\n\n## 过程与验证\n\n已检查结果，保留关键决策。"
+	} else if strings.Contains(prompt, "<loom-mail>") && !strings.Contains(prompt, "[plain]") {
+		if strings.Contains(prompt, "[decision]") {
+			mailJSON, _ := json.Marshal(MailReport{
+				MailType:         "decision",
+				Subject:          "方案已备齐，请拍板下一步",
+				OverallGoal:      "完成既定任务并交付验证结果",
+				ShortTermContext: "已完成现状排查与方案对比，待选定执行路径",
+				BodyMd:           "执行完成，已对比两种可行方案，请拍板后继续。",
+				Options: []MailOption{
+					{Key: "A", Label: "采用推荐方案继续", Detail: "改动范围最小且可快速回归验证", Recommended: true},
+					{Key: "B", Label: "先补充更多实验数据", Detail: "再跑一轮对比后决定", Recommended: false},
+				},
+			})
+			text = "<loom-mail>\n" + string(mailJSON) + "\n</loom-mail>"
+		} else {
+			mailJSON, _ := json.Marshal(MailReport{
+				MailType:         "delivery",
+				Subject:          "执行完成，已检查结果",
+				OverallGoal:      "完成既定任务并交付验证结果",
+				ShortTermContext: "本轮任务已全部完成并验证通过",
+				BodyMd:           "执行完成，已检查结果。",
+			})
+			text = "<loom-mail>\n" + string(mailJSON) + "\n</loom-mail>"
+		}
 	}
 	resObj := map[string]any{
 		"type":     "result",

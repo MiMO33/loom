@@ -9,7 +9,7 @@
 需要 macOS 12.0+、Git，以及已安装并登录的 Claude Code / Codex / Pi 中至少一个工具。交互模式需要 tmux；创建 PR 需要已登录的 GitHub CLI（`gh`）。
 
 ```sh
-cd /Users/qitianyuan/code/loom
+cd /Users/qitianyuan/code/ts/loom
 make app
 open loom.app
 ```

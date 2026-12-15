@@ -14,11 +14,28 @@ export interface TaskFile {
   mime?: string;
 }
 
+export interface MailOption {
+  key: string;
+  label: string;
+  detail?: string;
+  recommended?: boolean;
+}
+
+export interface MailReport {
+  mail_type: 'decision' | 'delivery' | 'error';
+  subject: string;
+  overall_goal: string;
+  short_term_context: string;
+  body_md: string;
+  options?: MailOption[];
+}
+
 export interface Message {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   at: string;
+  mail?: MailReport;
 }
 
 export interface Session {
@@ -176,5 +193,15 @@ export function aggregate(task: Pick<Task, 'sessions' | 'oneShot' | 'status'>): 
   if (sessions.some(s => s.status === 'running')) return 'doing';
 
   const successful = sessions.every(s => s.status === 'ended' && s.exitCode === 0 && !s.error);
-  return task.oneShot && successful ? 'done' : 'waiting';
+  if (task.oneShot && successful) {
+    const latestMail = [...sessions]
+      .reverse()
+      .flatMap(s => [...s.messages].reverse())
+      .find(m => m.role === 'assistant' && m.mail)?.mail;
+    if (latestMail && (latestMail.mail_type === 'decision' || latestMail.mail_type === 'error')) {
+      return 'waiting';
+    }
+    return 'done';
+  }
+  return 'waiting';
 }

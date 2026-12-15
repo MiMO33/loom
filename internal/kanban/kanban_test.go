@@ -724,6 +724,10 @@ type mockDesktopBridge struct {
 	openedID    string
 	openedTitle string
 	closedIDs   []string
+	shownView   string
+	shownTaskID string
+	panelHidden bool
+	panelHeight int
 }
 
 func (m *mockDesktopBridge) ChooseFolder(string) (string, error) { return "", nil }
@@ -737,9 +741,13 @@ func (m *mockDesktopBridge) OpenTaskWindow(taskID, title string) error {
 func (m *mockDesktopBridge) CloseTaskWindow(taskID string) {
 	m.closedIDs = append(m.closedIDs, taskID)
 }
-func (m *mockDesktopBridge) Copy(string) bool       { return true }
-func (m *mockDesktopBridge) ApplySettings(Settings) {}
-func (m *mockDesktopBridge) NotifyProblem() string  { return "" }
+func (m *mockDesktopBridge) ShowMainView(view string) { m.shownView = view }
+func (m *mockDesktopBridge) ShowTask(taskID string)   { m.shownTaskID = taskID }
+func (m *mockDesktopBridge) HidePanel()               { m.panelHidden = true }
+func (m *mockDesktopBridge) FitPanel(height int)      { m.panelHeight = height }
+func (m *mockDesktopBridge) Copy(string) bool         { return true }
+func (m *mockDesktopBridge) ApplySettings(Settings)   {}
+func (m *mockDesktopBridge) NotifyProblem() string    { return "" }
 
 func TestTaskWindowAPI(t *testing.T) {
 	e := setupTest(t, false)
@@ -823,6 +831,27 @@ func TestAttachUsesProjectWorkingDir(t *testing.T) {
 	}
 	if !strings.Contains(scriptText, "attach-session -t 'ak-sess-attach-test'") {
 		t.Fatalf("attach.command missing tmux attach-session:\n%s", scriptText)
+	}
+}
+
+func TestPanelBridgeAPI(t *testing.T) {
+	e := setupTest(t, false)
+	mock := &mockDesktopBridge{}
+	desktopSrv := httptest.NewServer(NewAPIHandler(e.manager, mock))
+	defer desktopSrv.Close()
+	e.srv = desktopSrv
+
+	if st, _ := e.request("POST", "/panel/open-main", map[string]string{"view": "board"}); st != 200 || mock.shownView != "board" {
+		t.Fatalf("expected ShowMainView('board'), got status=%d view=%q", st, mock.shownView)
+	}
+	if st, _ := e.request("POST", "/panel/open-main", map[string]string{"taskId": "t-123"}); st != 200 || mock.shownTaskID != "t-123" {
+		t.Fatalf("expected ShowTask('t-123'), got status=%d taskId=%q", st, mock.shownTaskID)
+	}
+	if st, _ := e.request("POST", "/panel/fit", map[string]int{"height": 420}); st != 200 || mock.panelHeight != 420 {
+		t.Fatalf("expected FitPanel(420), got status=%d height=%d", st, mock.panelHeight)
+	}
+	if st, _ := e.request("POST", "/panel/hide", nil); st != 200 || !mock.panelHidden {
+		t.Fatalf("expected HidePanel(), got status=%d hidden=%v", st, mock.panelHidden)
 	}
 }
 

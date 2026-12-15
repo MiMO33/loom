@@ -482,8 +482,9 @@ Session ID：%s
 %s
 回报环境变量已注入；勿把令牌写入回复。
 若有代码或文件修改，请在任务完成前由你自行精确暂存并提交本任务修改的文件（如 git add -- <本任务修改的文件...> && git commit -m "..." -m "Loom-Task: %s"）。同一工作目录可能有其他 Agent 并行工作，严禁使用 git add . / git add -A，严禁触碰或回滚其他任务的未提交改动；不要自行 git push 或创建 PR。
-最终回复说明实际结果、验证情况、关键决策和遗留问题。`,
-		task.Title, desc, task.ID, session.ID, m.workingDir(task), inputSection, filepath.Join(taskDir, "output"), cliCmd, task.ID)
+
+%s`,
+		task.Title, desc, task.ID, session.ID, m.workingDir(task), inputSection, filepath.Join(taskDir, "output"), cliCmd, task.ID, MailProtocolInstruction)
 }
 
 func (m *Manager) Launch(task *Task, tool Tool, mode Mode, message string) (*Session, error) {
@@ -705,7 +706,15 @@ func (m *Manager) Chat(task *Task, session *Session, message string, targetMode 
 		m.transition(session, SessionRunning, "")
 	} else {
 		session.Mode = targetMode
-		if err := m.spawnLocked(task, session, message, cwd); err != nil {
+		promptToSend := message
+		if targetMode == ModeHeadless {
+			goal := task.Title
+			if latest := LatestMailReport(task.Sessions); latest != nil && latest.OverallGoal != "" {
+				goal = latest.OverallGoal
+			}
+			promptToSend = WrapChatPrompt(goal, message)
+		}
+		if err := m.spawnLocked(task, session, promptToSend, cwd); err != nil {
 			m.mu.Unlock()
 			return nil, err
 		}
@@ -993,14 +1002,31 @@ func (m *Manager) applyEventLocked(task *Task, session *Session, ev Event) {
 	if ev.NativeID != "" {
 		session.NativeID = ev.NativeID
 	}
+
+	// SessionStart 时 transcript 可能尚未落盘，等到首个 running/awaiting 再导入 Claude Desktop。
+	if session.Kind == "work" && session.Tool == ToolClaude && !session.DesktopImported && (ev.Type == "running" || ev.Type == "awaiting") {
+		session.DesktopImported = true
+		id := session.NativeID
+		if id == "" {
+			id = session.ID
+		}
+		go ImportToClaudeDesktop(id)
+	}
+
 	if ev.Text != "" && (ev.Type == "awaiting" || ev.Type == "message") {
+		mail, cleaned := ParseMailReport(ev.Text)
+		storedText := ev.Text
+		if mail != nil {
+			storedText = cleaned
+		}
 		n := len(session.Messages)
-		if n == 0 || session.Messages[n-1].Role != "assistant" || session.Messages[n-1].Text != ev.Text {
+		if n == 0 || session.Messages[n-1].Role != "assistant" || session.Messages[n-1].Text != storedText || (mail != nil && session.Messages[n-1].Mail == nil) {
 			session.Messages = append(session.Messages, Message{
 				ID:   ev.ID,
 				Role: "assistant",
-				Text: ev.Text,
+				Text: storedText,
 				At:   ev.At,
+				Mail: mail,
 			})
 		}
 	}

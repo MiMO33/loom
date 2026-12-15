@@ -68,10 +68,11 @@ type TaskFile struct {
 }
 
 type Message struct {
-	ID   string `json:"id"`
-	Role string `json:"role"` // "user" | "assistant"
-	Text string `json:"text"`
-	At   string `json:"at"`
+	ID   string      `json:"id"`
+	Role string      `json:"role"` // "user" | "assistant"
+	Text string      `json:"text"`
+	At   string      `json:"at"`
+	Mail *MailReport `json:"mail,omitempty"`
 }
 
 type Session struct {
@@ -93,6 +94,9 @@ type Session struct {
 	Messages     []Message     `json:"messages"`
 	EventOffset  int64         `json:"eventOffset"`
 	RecentEvents []string      `json:"recentEvents"`
+
+	// DesktopImported 记录是否已把会话导入 Claude Desktop，避免重复打开 deep link。
+	DesktopImported bool `json:"desktopImported,omitempty"`
 }
 
 type GitSnapshot struct {
@@ -232,6 +236,9 @@ func Aggregate(status TaskStatus, oneShot bool, sessions []*Session) TaskStatus 
 		}
 	}
 	if oneShot && successful {
+		if mail := LatestMailReport(work); mail != nil && (mail.MailType == "decision" || mail.MailType == "error") {
+			return StatusWaiting
+		}
 		return StatusDone
 	}
 	return StatusWaiting

@@ -18,6 +18,13 @@ export const openTaskWindow = (id: string) =>
 export const closeTaskWindow = (id: string) =>
   api<{ closed: boolean }>(`/tasks/${encodeURIComponent(id)}/window`, { method: 'DELETE' });
 
+export const openMainFromPanel = (opts: { view?: string; taskId?: string } = {}) =>
+  post<{ ok: boolean }>('/panel/open-main', opts);
+
+export const hidePanel = () => post<{ ok: boolean }>('/panel/hide');
+
+export const fitPanel = (height: number) => post<{ ok: boolean }>('/panel/fit', { height: Math.round(height) });
+
 export const setTaskArchived = (id: string, archived: boolean) =>
   api(`/tasks/${id}`, { method: 'PATCH', body: JSON.stringify({ archived }) });
 

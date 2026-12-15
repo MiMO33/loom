@@ -46,6 +46,7 @@ import {
 } from './api';
 import { Files, Markdown, SessionRow } from './components';
 import { TaskEditor } from './editor';
+import { composeOptionReply, MailReportView } from './mail';
 import { MarkdownDocumentModal, type MarkdownDocumentTarget } from './markdown-editor/OrcaMarkdownEditor';
 
 interface Props {
@@ -78,6 +79,7 @@ export function TaskDetail({
   const [tool, setTool] = useState(task.tool);
   const [mode, setMode] = useState(task.mode);
   const [message, setMessage] = useState('');
+  const [selectedOptionKey, setSelectedOptionKey] = useState<string | null>(null);
   const [logs, setLogs] = useState('');
   const [logError, setLogError] = useState('');
   const [review, setReview] = useState<GitReview>();
@@ -182,13 +184,17 @@ export function TaskDetail({
   }
 
   async function send() {
-    if (!session || !message.trim()) return;
+    if (!session) return;
+    const chosen = latestAnswer?.mail?.options?.find(o => o.key === selectedOptionKey);
+    const payload = composeOptionReply(chosen, message);
+    if (!payload) return;
     if (
       await perform(() =>
-        post(`/tasks/${task.id}/sessions/${session.id}/chat`, { message }),
+        post(`/tasks/${task.id}/sessions/${session.id}/chat`, { message: payload }),
       )
     ) {
       setMessage('');
+      setSelectedOptionKey(null);
     }
   }
 
@@ -665,16 +671,20 @@ export function TaskDetail({
                 </div>
 
                 {latestAnswer ? (
-                  <div className="result-spotlight">
-                    <Markdown text={latestAnswer.text} />
-                  </div>
+                  <MailReportView
+                    task={task}
+                    message={latestAnswer}
+                    selectedOptionKey={selectedOptionKey}
+                    onSelectOption={setSelectedOptionKey}
+                    openFile={openFile}
+                  />
                 ) : (
                   <p className="muted empty-line">
                     Agent 已停止或正在等待输入，可在下方继续发送消息，或展开运行日志查看详情。
                   </p>
                 )}
 
-                {task.output.length > 0 && (
+                {!latestAnswer && task.output.length > 0 && (
                   <>
                     <div className="section-heading">
                       <h3>
@@ -813,18 +823,22 @@ export function TaskDetail({
                       }}
                     />
                     <div>
-                      <small>⌘ / Ctrl + Enter 发送</small>
+                      <small>
+                        {selectedOptionKey
+                          ? `已选方案 ${selectedOptionKey} · ⌘ / Ctrl + Enter 发送`
+                          : '⌘ / Ctrl + Enter 发送'}
+                      </small>
                       <button
-                        className="button small"
+                        className="button small primary"
                         disabled={
                           busy ||
-                          !message.trim() ||
+                          (!message.trim() && !selectedOptionKey) ||
                           session.status === 'running'
                         }
                         onClick={() => void send()}
                       >
                         <Send size={13} />
-                        发送并继续
+                        批复并继续
                       </button>
                     </div>
                   </div>
@@ -1097,9 +1111,12 @@ export function TaskDetail({
                 </div>
 
                 {latestAnswer ? (
-                  <div className="result-spotlight">
-                    <Markdown text={latestAnswer.text} />
-                  </div>
+                  <MailReportView
+                    task={task}
+                    message={latestAnswer}
+                    selectedOptionKey={null}
+                    openFile={openFile}
+                  />
                 ) : (
                   task.output.length === 0 && (
                     <p className="muted empty-line">
@@ -1108,7 +1125,7 @@ export function TaskDetail({
                   )
                 )}
 
-                {task.output.length > 0 && (
+                {!latestAnswer && task.output.length > 0 && (
                   <>
                     <div className="section-heading">
                       <h3>

@@ -25,6 +25,10 @@ type DesktopBridge interface {
 	OpenURL(url string) error
 	OpenTaskWindow(taskID, title string) error
 	CloseTaskWindow(taskID string)
+	ShowMainView(view string)
+	ShowTask(taskID string)
+	HidePanel()
+	FitPanel(height int)
 	Copy(text string) bool
 	ApplySettings(s Settings)
 	NotifyProblem() string
@@ -1330,6 +1334,46 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"copied": true})
+	})
+
+	mux.HandleFunc("POST /api/panel/open-main", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			View   string `json:"view"`
+			TaskID string `json:"taskId"`
+		}
+		if err := decodeBody(r, &in); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if desktop != nil {
+			if strings.TrimSpace(in.TaskID) != "" {
+				desktop.ShowTask(strings.TrimSpace(in.TaskID))
+			} else {
+				desktop.ShowMainView(strings.TrimSpace(in.View))
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/panel/hide", func(w http.ResponseWriter, r *http.Request) {
+		if desktop != nil {
+			desktop.HidePanel()
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/panel/fit", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Height int `json:"height"`
+		}
+		if err := decodeBody(r, &in); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if desktop != nil && in.Height > 0 {
+			desktop.FitPanel(in.Height)
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
 	mux.HandleFunc("POST /api/hooks", func(w http.ResponseWriter, r *http.Request) {

@@ -45,6 +45,7 @@ func appIconFor() []byte {
 
 type host struct {
 	app            *application.App
+	panel          *application.WebviewWindow
 	main           *application.WebviewWindow
 	taskWins       map[string]*application.WebviewWindow
 	tray           *application.SystemTray
@@ -55,6 +56,9 @@ type host struct {
 	once           sync.Once
 	settingsMu     sync.RWMutex
 	cachedSettings *kanban.Settings
+	panelWidth     int
+	panelHeight    int
+	panelPage      int
 }
 
 func (h *host) currentSettings() kanban.Settings {
@@ -101,11 +105,15 @@ func (h *host) anyWindowOpen() bool {
 }
 
 func (h *host) ShowMain() {
-	application.InvokeSync(func() { h.openMain() })
+	application.InvokeSync(func() {
+		h.hidePanelSync()
+		h.openMain()
+	})
 }
 
 func (h *host) ShowTask(taskID string) {
 	application.InvokeSync(func() {
+		h.hidePanelSync()
 		if taskID != "" {
 			if w := h.taskWins[taskID]; w != nil && windowOpen(w) {
 				h.syncDock(true)
@@ -169,6 +177,13 @@ func (h *host) ApplySettings(s kanban.Settings) {
 	s = s.Normalized()
 	h.setCachedSettings(s)
 	setWindowZoom(h.main, s.TextSize)
+	setWindowZoom(h.panel, s.TextSize)
+	z := zoomFactor(s.TextSize)
+	application.InvokeSync(func() {
+		if h.panel != nil {
+			h.fitPanelSync(h.panelPage, z)
+		}
+	})
 	for _, w := range application.InvokeSyncWithResult(func() []*application.WebviewWindow {
 		wins := make([]*application.WebviewWindow, 0, len(h.taskWins))
 		for _, w := range h.taskWins {
@@ -482,15 +497,13 @@ func Run(version string, showMain bool) error {
 		e.Cancel()
 	})
 
+	h.panel = h.makePanel()
 	h.main = h.makeMain()
 
 	menu := h.app.NewMenu()
 	menu.Add("打开 Loom").OnClick(func(*application.Context) { h.ShowMain() })
 	menu.Add("设置…").OnClick(func(*application.Context) {
-		h.ShowMain()
-		if h.main != nil {
-			h.main.ExecJS("window.dispatchEvent(new CustomEvent('loom:open-settings'))")
-		}
+		h.ShowMainView("settings")
 	})
 	statusItem := menu.Add("状态：空闲").SetEnabled(false)
 	menu.AddSeparator()
@@ -501,8 +514,9 @@ func Run(version string, showMain bool) error {
 	h.tray.SetTooltip("Loom · Agent 任务看板")
 	h.tray.SetTemplateIcon(trayIcon)
 	h.tray.SetMenu(menu)
+	h.tray.AttachWindow(h.panel).WindowOffset(6)
 	h.tray.OnClick(func() {
-		h.ShowMain()
+		h.togglePanel()
 	})
 
 	go func() {
@@ -548,6 +562,7 @@ func Run(version string, showMain bool) error {
 
 	h.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		plainTitlebar(h.main)
+		configurePanelWebView(h.panel)
 		var initSettings kanban.Settings
 		if manager != nil {
 			manager.Lock()
@@ -560,6 +575,13 @@ func Run(version string, showMain bool) error {
 			initSettings = h.currentSettings()
 		}
 		setWindowZoom(h.main, initSettings.TextSize)
+		setWindowZoom(h.panel, initSettings.TextSize)
+		initZoom := zoomFactor(initSettings.TextSize)
+		application.InvokeSync(func() {
+			if h.panel != nil {
+				h.fitPanelSync(panelStart, initZoom)
+			}
+		})
 		h.syncDock(showMain)
 		h.once.Do(func() { close(h.ready) })
 		if initSettings.NotifyTaskEnd != nil && *initSettings.NotifyTaskEnd {
@@ -569,6 +591,9 @@ func Run(version string, showMain bool) error {
 
 	if showMain {
 		h.whenReady(func() { h.ShowMain() })
+	}
+	if OpenPanel {
+		h.whenReady(func() { h.togglePanel() })
 	}
 
 	return h.app.Run()

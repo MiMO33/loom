@@ -6,6 +6,8 @@ import { api, applyThemeAndZoom, chooseFolder, closeTaskWindow, confirmAction, c
 import { SessionRow, ToolMark } from './components';
 import { TaskEditor } from './editor';
 import { TaskDetail } from './details';
+import { getMailBadge, latestAssistantMessage, MailInbox } from './mail';
+import { TrayPanel } from './panel';
 import { SettingsPage } from './settings';
 
 function cleanPreview(text?: string): string {
@@ -36,12 +38,21 @@ const columns: { status: TaskStatus; title: string; empty: string }[] = [
 ];
 
 export default function App() {
+  if (new URLSearchParams(window.location.search).get('mode') === 'panel') {
+    return <TrayPanel />;
+  }
+  return <MainApp />;
+}
+
+function MainApp() {
   const [board, setBoard] = useState<Board>({ tasks: [], revision: -1 });
   const [health, setHealth] = useState<Health>();
   const [settingsView, setSettingsView] = useState<SettingsView>();
-  const [view, setView] = useState<'board' | 'settings'>(() =>
-    new URLSearchParams(window.location.search).get('view') === 'settings' ? 'settings' : 'board',
-  );
+  const [view, setView] = useState<'inbox' | 'board' | 'settings'>(() => {
+    const param = new URLSearchParams(window.location.search).get('view');
+    if (param === 'settings' || param === 'board' || param === 'inbox') return param;
+    return 'inbox';
+  });
   const [connected, setConnected] = useState(true);
   const [loaded, setLoaded] = useState(false);
   const [taskWindowId] = useState<string | undefined>(
@@ -116,7 +127,7 @@ export default function App() {
     }
   }, []);
 
-  const switchView = useCallback((next: 'board' | 'settings') => {
+  const switchView = useCallback((next: 'inbox' | 'board' | 'settings') => {
     setView(next);
     const url = new URL(window.location.href);
     if (next === 'settings') {
@@ -125,6 +136,9 @@ export default function App() {
       if (!url.searchParams.get('tab')) {
         url.searchParams.set('tab', savedTab);
       }
+    } else if (next === 'board') {
+      url.searchParams.set('view', 'board');
+      url.searchParams.delete('tab');
     } else {
       url.searchParams.delete('view');
       url.searchParams.delete('tab');
@@ -160,7 +174,7 @@ export default function App() {
         setProjectsOpen(false);
         setContextMenu(undefined);
         void refreshSettings();
-        switchView(view === 'settings' ? 'board' : 'settings');
+        switchView(view === 'settings' ? 'inbox' : 'settings');
         return;
       }
       if (event.key === 'Escape') {
@@ -170,7 +184,7 @@ export default function App() {
           setProjectsOpen(false);
           setContextMenu(undefined);
         } else if (view === 'settings') {
-          switchView('board');
+          switchView('inbox');
         }
       }
     }
@@ -189,13 +203,31 @@ export default function App() {
       }
       void refresh();
     }
+    function onSwitchView(event: Event) {
+      const target = (event as CustomEvent<string>).detail;
+      setCreating(false);
+      setSelected(undefined);
+      if (target === 'inbox' || target === 'board' || target === 'settings') {
+        if (target === 'settings') void refreshSettings();
+        switchView(target);
+      }
+    }
+    function onCreateTask() {
+      setSelected(undefined);
+      switchView('board');
+      setCreating(true);
+    }
     window.addEventListener('keydown', key);
     window.addEventListener('loom:open-settings', onOpenSettings);
     window.addEventListener('loom:open-task', onOpenTask);
+    window.addEventListener('loom:switch-view', onSwitchView);
+    window.addEventListener('loom:create-task', onCreateTask);
     return () => {
       window.removeEventListener('keydown', key);
       window.removeEventListener('loom:open-settings', onOpenSettings);
       window.removeEventListener('loom:open-task', onOpenTask);
+      window.removeEventListener('loom:switch-view', onSwitchView);
+      window.removeEventListener('loom:create-task', onCreateTask);
     };
   }, [creating, selected, projectsOpen, contextMenu, view, taskWindowId, refresh, refreshSettings, switchView]);
 
@@ -423,7 +455,7 @@ export default function App() {
     );
   }
 
-  return <div className="app-shell">
+  return <div className={`app-shell ${view === 'inbox' ? 'is-inbox' : ''}`}>
     <header className="app-header" style={{ '--wails-draggable': 'drag' } as React.CSSProperties}>
       <div className="header-left">
         <div className="brand">
@@ -512,6 +544,17 @@ export default function App() {
       <nav className="header-nav" aria-label="主视图切换" style={{ '--wails-draggable': 'no-drag' } as React.CSSProperties}>
         <button
           type="button"
+          className={view === 'inbox' ? 'on' : ''}
+          aria-current={view === 'inbox' ? 'page' : undefined}
+          onClick={() => switchView('inbox')}
+        >
+          收件箱
+          {board.tasks.filter(t => t.status === 'waiting').length > 0 && (
+            <span className="nav-badge">{board.tasks.filter(t => t.status === 'waiting').length}</span>
+          )}
+        </button>
+        <button
+          type="button"
           className={view === 'board' ? 'on' : ''}
           aria-current={view === 'board' ? 'page' : undefined}
           onClick={() => switchView('board')}
@@ -543,7 +586,7 @@ export default function App() {
           aria-pressed={view === 'settings'}
           onClick={() => {
             if (view === 'settings') {
-              switchView('board');
+              switchView('inbox');
             } else {
               void refreshSettings();
               switchView('settings');
@@ -569,6 +612,14 @@ export default function App() {
         }}
         onRefreshHealth={() => refreshHealth(true)}
         notify={setToast}
+      />
+    ) : view === 'inbox' ? (
+      <MailInbox
+        tasks={board.tasks}
+        loaded={loaded}
+        activeProjectDir={activeProjectDir}
+        refresh={refresh}
+        onCreate={() => { setCreating(true); setSelected(undefined); }}
       />
     ) : (
     <main className="board" aria-label="任务看板">{columns.map(column => {
@@ -623,10 +674,9 @@ export default function App() {
         <div className="column-cards">{!loaded ? <div className="column-empty"><LoaderCircle size={20} className="spin" /><p>加载任务…</p></div> : tasks.length ? tasks.map(task => {
           const sessions = task.sessions.filter(session => session.kind === 'work');
           const taskProject = task.projectDir || activeProjectDir;
-          const latestReply = [...sessions]
-            .reverse()
-            .flatMap(s => [...s.messages].reverse())
-            .find(m => m.role === 'assistant')?.text;
+          const latestMsg = latestAssistantMessage(task).message;
+          const latestReply = latestMsg?.mail?.subject || latestMsg?.mail?.body_md || latestMsg?.text;
+          const mailTag = task.status === 'waiting' ? getMailBadge(task, latestMsg?.mail) : undefined;
           const descPreview = cleanPreview(task.description);
           const replyPreview = cleanPreview(latestReply);
           return <article className={`task-card stage-${task.status} ${dragging === task.id ? 'dragging' : ''} ${selected === task.id ? 'selected' : ''} ${task.archived ? 'is-archived' : ''}`} key={task.id} draggable={!busy && task.status !== 'done'} tabIndex={0} role="button" aria-label={`查看任务：${task.title}`} onClick={event => { if (event.ctrlKey || event.button !== 0) return; open(task); }} onContextMenu={event => { event.preventDefault(); event.stopPropagation(); const x = Math.min(event.clientX, window.innerWidth - 180); const y = Math.min(event.clientY, window.innerHeight - 96); setContextMenu({ task, x, y }); }} onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); open(task); } }} onDragStart={event => { setContextMenu(undefined); setDragging(task.id); event.dataTransfer.setData('text/plain', task.id); event.dataTransfer.effectAllowed = 'move'; }} onDragEnd={() => { setDragging(undefined); setOver(undefined); }}>
@@ -638,6 +688,8 @@ export default function App() {
                     {task.archived ? '已归档' : task.archive.status === 'done' ? '已存笔记' : '归档失败'}
                   </span>
                 )
+              ) : mailTag ? (
+                <span className={`mail-pill ${mailTag.cls}`}>{mailTag.text}</span>
               ) : (
                 <span className="card-type">{task.oneShot ? '一次性' : '持续交流'}</span>
               )}

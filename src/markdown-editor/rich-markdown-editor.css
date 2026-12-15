@@ -857,6 +857,9 @@
   background: var(--surface) !important;
   color: var(--ink) !important;
   resize: none;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-wrap: break-word;
   box-shadow: none !important;
 }
 

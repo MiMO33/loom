@@ -180,6 +180,22 @@ func (c remoteDesktop) CloseTaskWindow(taskID string) {
 	_ = c.callJSON(http.MethodPost, "/close-task-window", map[string]string{"taskId": taskID}, nil)
 }
 
+func (c remoteDesktop) ShowMainView(view string) {
+	_ = c.callJSON(http.MethodPost, "/show-main-view", map[string]string{"view": view}, nil)
+}
+
+func (c remoteDesktop) ShowTask(taskID string) {
+	_ = c.callJSON(http.MethodPost, "/show-task", map[string]string{"taskId": taskID}, nil)
+}
+
+func (c remoteDesktop) HidePanel() {
+	_ = c.callJSON(http.MethodPost, "/hide-panel", nil, nil)
+}
+
+func (c remoteDesktop) FitPanel(height int) {
+	_ = c.callJSON(http.MethodPost, "/fit-panel", map[string]int{"height": height}, nil)
+}
+
 func (c remoteDesktop) Copy(text string) bool {
 	var res struct {
 		Copied bool `json:"copied"`
@@ -354,6 +370,38 @@ func startDevControl(h *host, baseURL string) {
 		writeControlJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
+	mux.HandleFunc("POST /show-main-view", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			View string `json:"view"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		h.ShowMainView(in.View)
+		writeControlJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /show-task", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			TaskID string `json:"taskId"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		h.ShowTask(in.TaskID)
+		writeControlJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /hide-panel", func(w http.ResponseWriter, r *http.Request) {
+		h.HidePanel()
+		writeControlJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /fit-panel", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Height int `json:"height"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		h.FitPanel(in.Height)
+		writeControlJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
 	mux.HandleFunc("POST /copy", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Text string `json:"text"`
@@ -396,6 +444,9 @@ func startDevControl(h *host, baseURL string) {
 				const js = "window.dispatchEvent(new CustomEvent('loom:dev-reload'))"
 				if h.main != nil {
 					h.main.ExecJS(js)
+				}
+				if h.panel != nil {
+					h.panel.ExecJS(js)
 				}
 				for _, win := range h.taskWins {
 					if win != nil {

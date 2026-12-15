@@ -9,7 +9,7 @@ A single-user, local macOS Agent kanban board desktop application with a Chinese
 Requires macOS 12.0+, Git, and at least one installed and authenticated Agent CLI among Claude Code, Codex, or Pi. Interactive mode requires tmux; creating a PR requires an authenticated GitHub CLI (`gh`).
 
 ```sh
-cd /Users/qitianyuan/code/loom
+cd /Users/qitianyuan/code/ts/loom
 make app
 open loom.app
 ```

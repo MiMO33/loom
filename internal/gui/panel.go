@@ -5,6 +5,7 @@ package gui
 import (
 	"math"
 	"net/url"
+	"strings"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -157,15 +158,19 @@ func (h *host) fitPanelSync(page int, z float64) {
 func (h *host) ShowMainView(view string) {
 	h.HidePanel()
 	target := "/"
-	switch view {
-	case "settings":
-		target = "/?view=settings"
-	case "new-task":
-		target = "/?view=board&create=1"
-	case "board":
-		target = "/?view=board"
-	case "inbox", "":
-		target = "/"
+	if id, ok := strings.CutPrefix(view, "board:"); ok && strings.TrimSpace(id) != "" {
+		target = "/?view=board&open=" + url.QueryEscape(strings.TrimSpace(id))
+	} else {
+		switch view {
+		case "settings":
+			target = "/?view=settings"
+		case "new-task":
+			target = "/?view=board&create=1"
+		case "board":
+			target = "/?view=board"
+		case "inbox", "":
+			target = "/"
+		}
 	}
 	_ = h.OpenURL(h.webURL(target))
 }

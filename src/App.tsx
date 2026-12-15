@@ -58,9 +58,17 @@ function MainApp() {
   const [taskWindowId] = useState<string | undefined>(
     () => new URLSearchParams(window.location.search).get('task') || undefined,
   );
+  const [initialInboxTaskId] = useState<string | undefined>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const v = params.get('view');
+    if (v === 'board' || v === 'settings' || params.get('task')) return undefined;
+    return params.get('open') || undefined;
+  });
   const [selected, setSelected] = useState<string | undefined>(() => {
     const params = new URLSearchParams(window.location.search);
-    return params.get('task') || params.get('open') || undefined;
+    if (params.get('task')) return params.get('task') || undefined;
+    if (params.get('view') === 'board') return params.get('open') || undefined;
+    return undefined;
   });
   const [creating, setCreating] = useState(() => {
     const params = new URLSearchParams(window.location.search);
@@ -585,8 +593,10 @@ function MainApp() {
         tasks={board.tasks}
         loaded={loaded}
         activeProjectDir={activeProjectDir}
+        initialTaskId={initialInboxTaskId}
         refresh={refresh}
         onCreate={() => { setCreating(true); setSelected(undefined); }}
+        onOpenDetail={open}
       />
     ) : (
     <main className="board" aria-label="任务看板">{columns.map(column => {

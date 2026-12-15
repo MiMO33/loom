@@ -68,3 +68,20 @@ func TestPanelOptionsAndFrame(t *testing.T) {
 		t.Fatalf("expected clamped max frame (%d,%d), got (%d,%d)", panelWidth, panelMax, w, h)
 	}
 }
+
+func TestFormatTrayBadge(t *testing.T) {
+	cases := []struct {
+		doing, waiting int
+		want           string
+	}{
+		{0, 0, ""},
+		{0, 2, "2"},
+		{1, 0, "⋯1"},
+		{2, 3, "⋯2·3"},
+	}
+	for _, c := range cases {
+		if got := formatTrayBadge(c.doing, c.waiting); got != c.want {
+			t.Fatalf("formatTrayBadge(%d,%d) = %q, want %q", c.doing, c.waiting, got, c.want)
+		}
+	}
+}

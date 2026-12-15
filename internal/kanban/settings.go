@@ -134,20 +134,31 @@ func ShortFolderName(p string) string {
 	return filepath.Base(p)
 }
 
-const launchAgentLabel = "com.yetone.loom"
+const (
+	launchAgentLabel       = "com.qitianyuan.loom"
+	legacyLaunchAgentLabel = "com.yetone.loom"
+)
 
 func launchAgentPath() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, "Library", "LaunchAgents", launchAgentLabel+".plist")
 }
 
+func legacyLaunchAgentPath() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, "Library", "LaunchAgents", legacyLaunchAgentLabel+".plist")
+}
+
 func IsLoginEnabled() bool {
-	b, err := os.ReadFile(launchAgentPath())
-	return err == nil && strings.Contains(string(b), "<string>"+launchAgentLabel+"</string>")
+	if b, err := os.ReadFile(launchAgentPath()); err == nil && strings.Contains(string(b), "<string>"+launchAgentLabel+"</string>") {
+		return true
+	}
+	return false
 }
 
 func SetLoginEnabled(on bool) error {
 	p := launchAgentPath()
+	_ = os.Remove(legacyLaunchAgentPath())
 	if !on {
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 			return err
@@ -155,8 +166,17 @@ func SetLoginEnabled(on bool) error {
 		return nil
 	}
 	exe := SelfBin()
+	home, _ := os.UserHomeDir()
+	logDir := filepath.Join(home, ".local", "share", "loom")
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
+	}
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		return err
+	}
+	workDir := filepath.Dir(exe)
+	if strings.Contains(filepath.ToSlash(exe), ".app/Contents/MacOS/") {
+		workDir = filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(exe))))
 	}
 	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -165,13 +185,17 @@ func SetLoginEnabled(on bool) error {
 	<key>Label</key><string>%s</string>
 	<key>ProgramArguments</key>
 	<array><string>%s</string><string>tray</string></array>
+	<key>WorkingDirectory</key><string>%s</string>
 	<key>RunAtLoad</key><true/>
+	<key>KeepAlive</key><true/>
 	<key>LimitLoadToSessionType</key><string>Aqua</string>
 	<key>ProcessType</key><string>Interactive</string>
 	<key>AbandonProcessGroup</key><true/>
+	<key>StandardOutPath</key><string>%s</string>
+	<key>StandardErrorPath</key><string>%s</string>
 </dict>
 </plist>
-`, launchAgentLabel, exe)
+`, launchAgentLabel, exe, workDir, filepath.Join(logDir, "daemon.log"), filepath.Join(logDir, "daemon.err.log"))
 	tmp := p + ".tmp"
 	if err := os.WriteFile(tmp, []byte(plist), 0o644); err != nil {
 		return err

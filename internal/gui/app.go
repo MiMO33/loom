@@ -3,7 +3,9 @@
 package gui
 
 import (
+	"bytes"
 	"embed"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"log"
@@ -108,9 +110,59 @@ func (h *host) ShowTask(taskID string) {
 	h.HidePanel()
 	target := "/"
 	if id := strings.TrimSpace(taskID); id != "" {
-		target = "/?view=board&open=" + url.QueryEscape(id)
+		target = "/?view=inbox&open=" + url.QueryEscape(id)
 	}
 	_ = h.OpenURL(h.webURL(target))
+}
+
+func formatTrayBadge(doing, waiting int) string {
+	switch {
+	case doing > 0 && waiting > 0:
+		return fmt.Sprintf("⋯%d·%d", doing, waiting)
+	case doing > 0:
+		return fmt.Sprintf("⋯%d", doing)
+	case waiting > 0:
+		return strconv.Itoa(waiting)
+	default:
+		return ""
+	}
+}
+
+func resolveAppDir(cwd string) string {
+	if cwd != "" && cwd != "/" {
+		return cwd
+	}
+	if exe, err := os.Executable(); err == nil {
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = resolved
+		}
+		if strings.Contains(filepath.ToSlash(exe), ".app/Contents/MacOS/") {
+			return filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(exe))))
+		}
+		return filepath.Dir(exe)
+	}
+	return cwd
+}
+
+func registerPreviewHubAsync(baseURL, cwd string) {
+	dir := resolveAppDir(cwd)
+	go func() {
+		payload, err := json.Marshal(map[string]string{
+			"id":    "loom",
+			"title": "Loom",
+			"url":   baseURL,
+			"cwd":   dir,
+		})
+		if err != nil {
+			return
+		}
+		client := &http.Client{Timeout: 2 * time.Second}
+		resp, err := client.Post("http://127.0.0.1:9000/api/register", "application/json", bytes.NewReader(payload))
+		if err != nil {
+			return
+		}
+		_ = resp.Body.Close()
+	}()
 }
 
 func (h *host) ApplySettings(s kanban.Settings) {
@@ -228,6 +280,7 @@ func Run(version string, openWeb bool) error {
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 	writeInstanceURL(dataDir, baseURL)
 	cwd, _ := os.Getwd()
+	registerPreviewHubAsync(baseURL, cwd)
 
 	var manager *kanban.Manager
 	var apiHandler http.Handler
@@ -320,10 +373,7 @@ func Run(version string, openWeb bool) error {
 
 	go func() {
 		<-h.ready
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
-		lastLabel := ""
-		for range ticker.C {
+		updateStatus := func(lastLabel *string) {
 			doing, waiting := 0, 0
 			if manager != nil {
 				manager.Lock()
@@ -342,20 +392,32 @@ func Run(version string, openWeb bool) error {
 					h.setCachedSettings(*s)
 				}
 			} else {
-				continue
+				return
 			}
 			label := "状态：空闲"
+			tooltip := "Loom · Agent 任务看板"
 			if doing > 0 || waiting > 0 {
 				label = fmt.Sprintf("执行中 %d · 待确认 %d", doing, waiting)
+				tooltip = "Loom · " + label
 			}
-			if label != lastLabel {
-				lastLabel = label
-				l := label
+			badge := formatTrayBadge(doing, waiting)
+			if label != *lastLabel {
+				*lastLabel = label
+				l, tip, b := label, tooltip, badge
 				application.InvokeAsync(func() {
 					statusItem.SetLabel(l)
+					h.tray.SetLabel(b)
+					h.tray.SetTooltip(tip)
 					menu.Update()
 				})
 			}
+		}
+		lastLabel := ""
+		updateStatus(&lastLabel)
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			updateStatus(&lastLabel)
 		}
 	}()
 

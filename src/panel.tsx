@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, ExternalLink, Folder, LoaderCircle, Play, Plus, RefreshCw, Settings } from 'lucide-react';
-import type { Board, Task, TaskStatus } from '../shared/types';
+import { ArrowUpRight, Check, ChevronDown, ExternalLink, Folder, LoaderCircle, Play, Plus, RefreshCw, RotateCw, Send, Settings, Square } from 'lucide-react';
+import type { Board, Session, Task, TaskStatus } from '../shared/types';
 import { toolLabels } from '../shared/types';
 import { api, applyThemeAndZoom, fitPanel, openMainFromPanel, post, shortPath } from './api';
 import { ToolMark } from './components';
-import { getMailBadge, latestAssistantMessage } from './mail';
+import { composeOptionReply, getMailBadge, latestAssistantMessage } from './mail';
 
 type PanelTab = 'inbox' | 'board' | 'preview';
 
@@ -43,12 +43,19 @@ function initialPanelTab(): PanelTab {
   return 'inbox';
 }
 
+function activeRunningSession(task: Task): Session | undefined {
+  return [...task.sessions].reverse().find(s => s.kind === 'work' && s.status !== 'ended');
+}
+
 export function TrayPanel() {
   const [board, setBoard] = useState<Board>({ tasks: [], revision: -1 });
   const [loaded, setLoaded] = useState(false);
   const [tab, setTab] = useState<PanelTab>(initialPanelTab);
   const [spinning, setSpinning] = useState(false);
   const [busyTaskId, setBusyTaskId] = useState<string>();
+  const [expandedId, setExpandedId] = useState<string>();
+  const [selectedOptionKey, setSelectedOptionKey] = useState<string | null>(null);
+  const [replyText, setReplyText] = useState('');
   const [previewKey, setPreviewKey] = useState(0);
   const [previewContentHeight, setPreviewContentHeight] = useState<number>();
   const [toast, setToast] = useState('');
@@ -180,7 +187,13 @@ export function TrayPanel() {
     const ro = new ResizeObserver(() => reportHeight());
     ro.observe(contentRef.current);
     return () => ro.disconnect();
-  }, [reportHeight, tab, inboxTasks.length, visibleBoardTasks.length, loaded, previewContentHeight]);
+  }, [reportHeight, tab, inboxTasks.length, visibleBoardTasks.length, loaded, previewContentHeight, expandedId]);
+
+  function toggleExpand(taskId: string) {
+    setExpandedId(prev => (prev === taskId ? undefined : taskId));
+    setSelectedOptionKey(null);
+    setReplyText('');
+  }
 
   async function handleRefresh() {
     setSpinning(true);
@@ -195,10 +208,10 @@ export function TrayPanel() {
     }
   }
 
-  async function runTask(task: Task) {
-    setBusyTaskId(task.id);
+  async function withTaskAction(taskId: string, fn: () => Promise<unknown>) {
+    setBusyTaskId(taskId);
     try {
-      await post(`/tasks/${task.id}/run`, { projectDir: task.projectDir || activeProjectDir });
+      await fn();
       await refresh();
     } catch (error) {
       setToast((error as Error).message);
@@ -206,6 +219,33 @@ export function TrayPanel() {
       setBusyTaskId(undefined);
     }
   }
+
+  const runTask = (task: Task) =>
+    withTaskAction(task.id, () =>
+      post(`/tasks/${task.id}/run`, { projectDir: task.projectDir || activeProjectDir }),
+    );
+
+  const stopTask = (task: Task, sessionId: string) =>
+    withTaskAction(task.id, () =>
+      post(`/tasks/${task.id}/sessions/${sessionId}/stop`),
+    );
+
+  const completeTask = (task: Task) =>
+    withTaskAction(task.id, async () => {
+      await post(`/tasks/${task.id}/complete`, {
+        action: 'none',
+        message: `feat: task ${task.title}`,
+      });
+      if (expandedId === task.id) setExpandedId(undefined);
+    });
+
+  const replyTask = (task: Task, sessionId: string, payload: string) =>
+    withTaskAction(task.id, async () => {
+      await post(`/tasks/${task.id}/sessions/${sessionId}/chat`, { message: payload });
+      setReplyText('');
+      setSelectedOptionKey(null);
+      setExpandedId(undefined);
+    });
 
   return (
     <div className="panel-shell">
@@ -292,43 +332,186 @@ export function TrayPanel() {
                   <button
                     type="button"
                     className="panel-link-btn"
-                    onClick={() => void openMainFromPanel({ view: 'inbox' })}
+                    onClick={() => void openMainFromPanel({ view: 'new-task' })}
                   >
-                    打开收件箱
-                    <ArrowUpRight size={12.5} />
+                    <Plus size={12.5} />
+                    派发新任务
                   </button>
                 </div>
               ) : (
                 <div className="panel-card panel-list">
                   {inboxTasks.map(task => {
-                    const latest = latestAssistantMessage(task).message;
+                    const { session, message: latest } = latestAssistantMessage(task);
                     const badge = getMailBadge(task, latest?.mail);
                     const snippet = cleanSnippet(
                       latest?.mail?.subject || latest?.mail?.short_term_context || latest?.mail?.body_md || latest?.text || task.description,
                     );
                     const project = task.projectDir || activeProjectDir;
+                    const runningSession = task.status === 'doing' ? activeRunningSession(task) : undefined;
+                    const expanded = expandedId === task.id && task.status === 'waiting';
+                    const canReply =
+                      Boolean(session) &&
+                      task.status === 'waiting' &&
+                      session!.status !== 'running' &&
+                      !(session!.status === 'ended' && !session!.nativeId);
+                    const options = latest?.mail?.options || [];
+                    const selectedOption = options.find(o => o.key === selectedOptionKey);
+                    const isBusy = busyTaskId === task.id;
+
                     return (
-                      <button
-                        key={task.id}
-                        type="button"
-                        className="panel-row panel-inbox-row"
-                        onClick={() => void openMainFromPanel({ taskId: task.id })}
-                      >
-                        <div className="panel-row-main">
-                          <div className="panel-row-head">
-                            <span className={`mail-pill ${badge.cls}`}>{badge.text}</span>
-                            <strong className="panel-row-title">{task.title}</strong>
+                      <div key={task.id} className={`panel-inbox-item ${expanded ? 'is-open' : ''}`}>
+                        <div
+                          className="panel-row panel-inbox-row"
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => {
+                            if (task.status === 'waiting') {
+                              toggleExpand(task.id);
+                            } else {
+                              void openMainFromPanel({ view: 'inbox', taskId: task.id });
+                            }
+                          }}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              if (task.status === 'waiting') toggleExpand(task.id);
+                              else void openMainFromPanel({ view: 'inbox', taskId: task.id });
+                            }
+                          }}
+                        >
+                          <div className="panel-row-main">
+                            <div className="panel-row-head">
+                              <span className={`mail-pill ${badge.cls}`}>{badge.text}</span>
+                              <strong className="panel-row-title">{task.title}</strong>
+                            </div>
+                            {snippet && <p className="panel-row-snippet">{snippet}</p>}
+                            {project && (
+                              <span className="panel-row-meta">
+                                <Folder size={10.5} />
+                                <span>{shortPath(project)}</span>
+                              </span>
+                            )}
                           </div>
-                          {snippet && <p className="panel-row-snippet">{snippet}</p>}
-                          {project && (
-                            <span className="panel-row-meta">
-                              <Folder size={10.5} />
-                              <span>{shortPath(project)}</span>
-                            </span>
+                          {runningSession ? (
+                            <button
+                              type="button"
+                              className="panel-stop-btn"
+                              disabled={isBusy}
+                              onClick={e => {
+                                e.stopPropagation();
+                                void stopTask(task, runningSession.id);
+                              }}
+                            >
+                              {isBusy ? <LoaderCircle size={11} className="spin" /> : <Square size={9.5} />}
+                              <span>停止</span>
+                            </button>
+                          ) : (
+                            <div className="panel-row-tools">
+                              <button
+                                type="button"
+                                className="panel-mini-icon"
+                                title="在浏览器打开"
+                                aria-label="在浏览器打开"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  void openMainFromPanel({ view: 'inbox', taskId: task.id });
+                                }}
+                              >
+                                <ArrowUpRight size={13} />
+                              </button>
+                              <ChevronDown size={13} className={`panel-chevron ${expanded ? 'open' : ''}`} />
+                            </div>
                           )}
                         </div>
-                        <ArrowUpRight size={13} className="panel-row-arrow" />
-                      </button>
+
+                        {expanded && (
+                          <div className="panel-quick-pane">
+                            {(task.error || latest?.mail?.body_md || latest?.text) && (
+                              <p className={`panel-quick-body ${task.error ? 'is-error' : ''}`}>
+                                {task.error || cleanSnippet(latest?.mail?.body_md || latest?.text)}
+                              </p>
+                            )}
+
+                            {canReply && options.length > 0 && (
+                              <div className="panel-quick-opts">
+                                {options.map(opt => {
+                                  const active = selectedOptionKey === opt.key;
+                                  return (
+                                    <button
+                                      key={opt.key}
+                                      type="button"
+                                      className={`panel-opt-chip ${active ? 'selected' : ''}`}
+                                      onClick={() => setSelectedOptionKey(active ? null : opt.key)}
+                                    >
+                                      <b>{opt.key}</b>
+                                      <span>{opt.label}</span>
+                                      {opt.recommended && <em>推荐</em>}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            {canReply ? (
+                              <textarea
+                                className="panel-quick-input"
+                                rows={2}
+                                placeholder={selectedOption ? `已选 ${selectedOption.key}，补充说明后 ⌘↵ 发送` : '快捷批复（⌘↵ 发送）…'}
+                                value={replyText}
+                                disabled={isBusy}
+                                onChange={e => setReplyText(e.target.value)}
+                                onKeyDown={e => {
+                                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                                    e.preventDefault();
+                                    const payload = composeOptionReply(selectedOption, replyText);
+                                    if (payload && session) void replyTask(task, session.id, payload);
+                                  }
+                                }}
+                              />
+                            ) : (
+                              <p className="panel-quick-hint">会话已结束，可重新运行或打开网页查看日志。</p>
+                            )}
+
+                            <div className="panel-quick-actions">
+                              <button
+                                type="button"
+                                className="panel-ghost-btn"
+                                disabled={isBusy}
+                                onClick={() => void completeTask(task)}
+                              >
+                                <Check size={12} />
+                                <span>完成</span>
+                              </button>
+                              <div className="panel-quick-actions-right">
+                                {canReply && session ? (
+                                  <button
+                                    type="button"
+                                    className="panel-primary-btn"
+                                    disabled={isBusy || (!replyText.trim() && !selectedOption)}
+                                    onClick={() => {
+                                      const payload = composeOptionReply(selectedOption, replyText);
+                                      if (payload) void replyTask(task, session.id, payload);
+                                    }}
+                                  >
+                                    {isBusy ? <LoaderCircle size={11.5} className="spin" /> : <Send size={11.5} />}
+                                    <span>发送</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="panel-primary-btn"
+                                    disabled={isBusy}
+                                    onClick={() => void runTask(task)}
+                                  >
+                                    {isBusy ? <LoaderCircle size={11.5} className="spin" /> : <RotateCw size={11.5} />}
+                                    <span>重新运行</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -373,17 +556,19 @@ export function TrayPanel() {
                           <div className="panel-card panel-list">
                             {items.map(task => {
                               const project = task.projectDir || activeProjectDir;
+                              const runningSession = task.status === 'doing' ? activeRunningSession(task) : undefined;
+                              const isBusy = busyTaskId === task.id;
                               return (
                                 <div
                                   key={task.id}
                                   className="panel-row panel-board-row"
                                   role="button"
                                   tabIndex={0}
-                                  onClick={() => void openMainFromPanel({ taskId: task.id })}
+                                  onClick={() => void openMainFromPanel({ view: 'board', taskId: task.id })}
                                   onKeyDown={e => {
                                     if (e.key === 'Enter' || e.key === ' ') {
                                       e.preventDefault();
-                                      void openMainFromPanel({ taskId: task.id });
+                                      void openMainFromPanel({ view: 'board', taskId: task.id });
                                     }
                                   }}
                                 >
@@ -404,18 +589,27 @@ export function TrayPanel() {
                                     <button
                                       type="button"
                                       className="panel-run-btn"
-                                      disabled={busyTaskId === task.id}
+                                      disabled={isBusy}
                                       onClick={e => {
                                         e.stopPropagation();
                                         void runTask(task);
                                       }}
                                     >
-                                      {busyTaskId === task.id ? (
-                                        <LoaderCircle size={11.5} className="spin" />
-                                      ) : (
-                                        <Play size={11} />
-                                      )}
+                                      {isBusy ? <LoaderCircle size={11.5} className="spin" /> : <Play size={11} />}
                                       <span>运行</span>
+                                    </button>
+                                  ) : runningSession ? (
+                                    <button
+                                      type="button"
+                                      className="panel-stop-btn"
+                                      disabled={isBusy}
+                                      onClick={e => {
+                                        e.stopPropagation();
+                                        void stopTask(task, runningSession.id);
+                                      }}
+                                    >
+                                      {isBusy ? <LoaderCircle size={11} className="spin" /> : <Square size={9.5} />}
+                                      <span>停止</span>
                                     </button>
                                   ) : (
                                     <ArrowUpRight size={13} className="panel-row-arrow" />

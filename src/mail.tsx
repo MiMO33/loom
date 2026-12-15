@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, Play, Plus, Send, Square } from 'lucide-react';
+import { Check, ChevronDown, FileText, Play, Plus, RotateCw, Send, Square } from 'lucide-react';
 import type { MailOption, MailReport, Message, Session, Task } from '../shared/types';
-import { post } from './api';
+import { date, post } from './api';
 import { Files, Markdown } from './components';
 
 type MailFolder = 'inbox' | 'doing' | 'todo' | 'done';
@@ -122,25 +122,39 @@ interface MailInboxProps {
   tasks: Task[];
   loaded: boolean;
   activeProjectDir: string;
+  initialTaskId?: string;
   refresh: () => Promise<void>;
   onCreate: () => void;
+  onOpenDetail: (task: Task) => void;
 }
 
 export function MailInbox({
   tasks,
   loaded,
   activeProjectDir,
+  initialTaskId,
   refresh,
   onCreate,
+  onOpenDetail,
 }: MailInboxProps) {
   const [folder, setFolder] = useState<MailFolder>('inbox');
   const [folderOpen, setFolderOpen] = useState(false);
-  const [activeId, setActiveId] = useState('');
+  const [activeId, setActiveId] = useState(initialTaskId || '');
+  const appliedInitialRef = useRef<string | undefined>(undefined);
   const [selectedOptionKey, setSelectedOptionKey] = useState<string | null>(null);
   const [replyText, setReplyText] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const folderRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!initialTaskId || appliedInitialRef.current === initialTaskId) return;
+    const target = tasks.find(t => t.id === initialTaskId);
+    if (!target) return;
+    appliedInitialRef.current = initialTaskId;
+    setFolder(target.status === 'waiting' ? 'inbox' : target.status);
+    setActiveId(target.id);
+  }, [initialTaskId, tasks]);
 
   const byFolder = (f: MailFolder) => {
     if (f === 'inbox') return tasks.filter(t => t.status === 'waiting');
@@ -309,38 +323,48 @@ export function MailInbox({
                         </span>
                         <h2 className="inbox-mail-subject">{subject}</h2>
                       </div>
-                      {activeTask.status === 'todo' && (
+                      <div className="inbox-mail-head-actions">
+                        {activeTask.status === 'todo' && (
+                          <button
+                            type="button"
+                            className="button primary small"
+                            disabled={busy}
+                            onClick={() =>
+                              void runAction(() =>
+                                post(`/tasks/${activeTask.id}/run`, {
+                                  projectDir: activeTask.projectDir || activeProjectDir,
+                                }),
+                              )
+                            }
+                          >
+                            <Play size={13} />
+                            运行
+                          </button>
+                        )}
+                        {activeTask.status === 'doing' && activeSession && activeSession.status !== 'ended' && (
+                          <button
+                            type="button"
+                            className="button small danger"
+                            disabled={busy}
+                            onClick={() =>
+                              void runAction(() =>
+                                post(`/tasks/${activeTask.id}/sessions/${activeSession.id}/stop`),
+                              )
+                            }
+                          >
+                            <Square size={11} />
+                            停止
+                          </button>
+                        )}
                         <button
                           type="button"
-                          className="button primary small"
-                          disabled={busy}
-                          onClick={() =>
-                            void runAction(() =>
-                              post(`/tasks/${activeTask.id}/run`, {
-                                projectDir: activeTask.projectDir || activeProjectDir,
-                              }),
-                            )
-                          }
+                          className="button small"
+                          onClick={() => onOpenDetail(activeTask)}
                         >
-                          <Play size={13} />
-                          运行
+                          <FileText size={12.5} />
+                          详情
                         </button>
-                      )}
-                      {activeTask.status === 'doing' && activeSession && activeSession.status !== 'ended' && (
-                        <button
-                          type="button"
-                          className="button small danger"
-                          disabled={busy}
-                          onClick={() =>
-                            void runAction(() =>
-                              post(`/tasks/${activeTask.id}/sessions/${activeSession.id}/stop`),
-                            )
-                          }
-                        >
-                          <Square size={11} />
-                          停止
-                        </button>
-                      )}
+                      </div>
                     </div>
                   );
                 })()}
@@ -358,13 +382,38 @@ export function MailInbox({
                     </div>
                   ) : null
                 ) : (
-                  <MailReportView
-                    task={activeTask}
-                    message={latestMsg}
-                    selectedOptionKey={selectedOptionKey}
-                    onSelectOption={canReply ? setSelectedOptionKey : undefined}
-                    openFile={openFile}
-                  />
+                  <>
+                    <MailReportView
+                      task={activeTask}
+                      message={latestMsg}
+                      selectedOptionKey={selectedOptionKey}
+                      onSelectOption={canReply ? setSelectedOptionKey : undefined}
+                      openFile={openFile}
+                    />
+                    {(() => {
+                      const history = activeTask.sessions
+                        .filter(s => s.kind === 'work')
+                        .flatMap(s => s.messages)
+                        .filter(m => m.id !== latestMsg?.id);
+                      if (history.length === 0) return null;
+                      return (
+                        <details className="mail-history">
+                          <summary>前序对话（{history.length} 条）</summary>
+                          <div className="mail-history-list">
+                            {history.map(msg => (
+                              <div key={msg.id} className={`mail-history-item ${msg.role}`}>
+                                <div className="mail-history-meta">
+                                  <strong>{msg.role === 'user' ? '我的批复' : 'Agent 汇报'}</strong>
+                                  <time>{date(msg.at)}</time>
+                                </div>
+                                <Markdown text={msg.mail?.body_md || msg.text} />
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      );
+                    })()}
+                  </>
                 )}
               </div>
             </div>
@@ -372,47 +421,88 @@ export function MailInbox({
             {activeTask.status === 'waiting' && (
               <div className="inbox-reply-dock">
                 <div className="inbox-reply-inner">
-                  <textarea
-                    className="inbox-reply-input"
-                    rows={2}
-                    placeholder={selectedOption ? `已选 ${selectedOption.key}，可补充说明` : '输入批复…'}
-                    value={replyText}
-                    disabled={busy || !canReply}
-                    onChange={e => setReplyText(e.target.value)}
-                    onKeyDown={e => {
-                      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                        e.preventDefault();
-                        void sendReply();
-                      }
-                    }}
-                  />
-                  <div className="inbox-reply-actions">
-                    <button
-                      type="button"
-                      className="button small"
-                      disabled={busy}
-                      onClick={() =>
-                        void runAction(() =>
-                          post(`/tasks/${activeTask.id}/complete`, {
-                            action: 'none',
-                            message: `feat: task ${activeTask.title}`,
-                          }),
-                        )
-                      }
-                    >
-                      <Check size={13} />
-                      完成
-                    </button>
-                    <button
-                      type="button"
-                      className="button primary small"
-                      disabled={busy || !canReply || (!replyText.trim() && !selectedOption)}
-                      onClick={() => void sendReply()}
-                    >
-                      <Send size={13} />
-                      发送
-                    </button>
-                  </div>
+                  {canReply ? (
+                    <>
+                      <textarea
+                        className="inbox-reply-input"
+                        rows={2}
+                        placeholder={selectedOption ? `已选 ${selectedOption.key}，可补充说明` : '输入批复…'}
+                        value={replyText}
+                        disabled={busy}
+                        onChange={e => setReplyText(e.target.value)}
+                        onKeyDown={e => {
+                          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                            e.preventDefault();
+                            void sendReply();
+                          }
+                        }}
+                      />
+                      <div className="inbox-reply-actions">
+                        <button
+                          type="button"
+                          className="button small"
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction(() =>
+                              post(`/tasks/${activeTask.id}/complete`, {
+                                action: 'none',
+                                message: `feat: task ${activeTask.title}`,
+                              }),
+                            )
+                          }
+                        >
+                          <Check size={13} />
+                          完成
+                        </button>
+                        <button
+                          type="button"
+                          className="button primary small"
+                          disabled={busy || (!replyText.trim() && !selectedOption)}
+                          onClick={() => void sendReply()}
+                        >
+                          <Send size={13} />
+                          发送
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="inbox-retry-bar">
+                      <span className="muted">当前会话无法继续回复，可重新运行或打开详情查看日志。</span>
+                      <div className="inbox-reply-actions">
+                        <button
+                          type="button"
+                          className="button small"
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction(() =>
+                              post(`/tasks/${activeTask.id}/complete`, {
+                                action: 'none',
+                                message: `feat: task ${activeTask.title}`,
+                              }),
+                            )
+                          }
+                        >
+                          <Check size={13} />
+                          完成
+                        </button>
+                        <button
+                          type="button"
+                          className="button primary small"
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction(() =>
+                              post(`/tasks/${activeTask.id}/run`, {
+                                projectDir: activeTask.projectDir || activeProjectDir,
+                              }),
+                            )
+                          }
+                        >
+                          <RotateCw size={12.5} />
+                          重新运行
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

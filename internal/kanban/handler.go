@@ -1301,10 +1301,14 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 			return
 		}
 		if desktop != nil {
-			if strings.TrimSpace(in.TaskID) != "" {
-				desktop.ShowTask(strings.TrimSpace(in.TaskID))
+			taskID := strings.TrimSpace(in.TaskID)
+			view := strings.TrimSpace(in.View)
+			if taskID != "" && view == "board" {
+				desktop.ShowMainView("board:" + taskID)
+			} else if taskID != "" {
+				desktop.ShowTask(taskID)
 			} else {
-				desktop.ShowMainView(strings.TrimSpace(in.View))
+				desktop.ShowMainView(view)
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

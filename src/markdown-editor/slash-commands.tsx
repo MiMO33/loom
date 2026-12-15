@@ -21,6 +21,7 @@ import {
   Table2,
   Workflow,
 } from 'lucide-react';
+import { currentPageZoom } from '../api';
 import type { ToggleHeadingVariant } from './extensions';
 
 export type SlashMenuState = {
@@ -328,12 +329,13 @@ export function syncSlashMenu(
   const start = selection.from - ($from.parentOffset - slashOffset);
   const coords = view.coordsAtPos(selection.from);
   const rect = root.getBoundingClientRect();
+  const zoom = currentPageZoom();
   setSlashMenu({
     query: slashMatch[1] ?? '',
     from: start,
     to: selection.from,
-    left: Math.max(8, coords.left - rect.left),
-    top: coords.bottom - rect.top + 8,
+    left: Math.max(8, (coords.left - rect.left) / zoom),
+    top: (coords.bottom - rect.top) / zoom + 8,
   });
 }
 

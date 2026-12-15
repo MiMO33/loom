@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -268,33 +269,59 @@ func RunRunner(specPath string) int {
 		cmd.Stderr = os.Stderr
 	}
 
+	var (
+		procMu   sync.Mutex
+		signaled bool
+		procPID  int
+	)
+	doneCh := make(chan struct{})
+
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT)
 	go func() {
 		sig, ok := <-sigCh
-		if !ok || cmd.Process == nil {
+		if !ok {
+			return
+		}
+		procMu.Lock()
+		signaled = true
+		pid := procPID
+		procMu.Unlock()
+		if pid == 0 {
 			return
 		}
 		sysSig, _ := sig.(syscall.Signal)
-		target := cmd.Process.Pid
+		target := pid
 		if spec.Mode == ModeHeadless {
 			target = -target
 		}
 		_ = syscall.Kill(target, sysSig)
-		time.Sleep(2500 * time.Millisecond)
-		_ = syscall.Kill(target, syscall.SIGKILL)
+		select {
+		case <-doneCh:
+			return
+		case <-time.After(2500 * time.Millisecond):
+			_ = syscall.Kill(target, syscall.SIGKILL)
+		}
 	}()
 
+	// 持锁协调信号与 cmd.Start：若启动前已收到停止信号，直接退出不拉起孤儿进程。
 	var startErr error
-	if err := cmd.Start(); err != nil {
+	procMu.Lock()
+	if signaled {
+		startErr = errors.New("进程启动前已收到停止信号")
+	} else if err := cmd.Start(); err != nil {
 		startErr = err
+	} else if cmd.Process != nil {
+		procPID = cmd.Process.Pid
 	}
+	procMu.Unlock()
 
 	var waitErr error
 	if startErr == nil {
 		wg.Wait()
 		waitErr = cmd.Wait()
 	}
+	close(doneCh)
 	signal.Stop(sigCh)
 	close(sigCh)
 	if logFile != nil {

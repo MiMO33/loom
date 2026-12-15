@@ -3,7 +3,7 @@ export type Mode = 'headless' | 'tmux';
 export type TaskStatus = 'todo' | 'doing' | 'waiting' | 'done';
 export type SessionStatus = 'running' | 'awaiting' | 'ended';
 
-export const DEFAULT_ARCHIVE_PATH = '/tmp';
+export const DEFAULT_ARCHIVE_PATH = '~/.loom/notes';
 export const ALL_TOOLS: Tool[] = ['claude', 'codex', 'pi', 'gemini', 'opencode', 'cursor'];
 
 export interface TaskFile {
@@ -173,6 +173,10 @@ export interface GitReview {
   excluded: string[];
   blocked?: string;
   token: string;
+  committedHash?: string;
+  committedMessage?: string;
+  committedFiles?: string[];
+  committedDiff?: string;
 }
 
 export const toolLabels: Record<Tool, string> = {

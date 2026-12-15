@@ -53,6 +53,7 @@ function activeRunningSession(task: Task): Session | undefined {
 export function TrayPanel() {
   const [board, setBoard] = useState<Board>({ tasks: [], revision: -1 });
   const [loaded, setLoaded] = useState(false);
+  const [connected, setConnected] = useState(true);
   const [tab, setTab] = useState<PanelTab>(initialPanelTab);
   const [spinning, setSpinning] = useState(false);
   const [busyTaskId, setBusyTaskId] = useState<string>();
@@ -106,8 +107,10 @@ export function TrayPanel() {
       if (data.settings) {
         applyThemeAndZoom(data.settings.theme, data.settings.textSize);
       }
+      setConnected(true);
       setLoaded(true);
     } catch {
+      setConnected(false);
       setLoaded(true);
     }
   }, []);
@@ -122,10 +125,35 @@ export function TrayPanel() {
   }, []);
 
   useEffect(() => {
+    let poll: number | undefined;
+
+    const startPoll = () => {
+      if (poll !== undefined) return;
+      poll = window.setInterval(() => {
+        if (!document.hidden) void refresh();
+      }, 2500);
+    };
+    const stopPoll = () => {
+      if (poll !== undefined) {
+        window.clearInterval(poll);
+        poll = undefined;
+      }
+    };
+
     void refresh();
-    const poll = setInterval(() => void refresh(), 2500);
+    if (!document.hidden) startPoll();
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        stopPoll();
+      } else {
+        void refresh();
+        startPoll();
+      }
+    };
     const onShown = () => {
       void refresh();
+      startPoll();
       if (previewStatusRef.current === 'ready') {
         sendPreviewMessage({ type: 'preview-hub:refresh' });
       } else if (tabRef.current === 'preview' && previewStatusRef.current === 'offline') {
@@ -153,12 +181,14 @@ export function TrayPanel() {
         sendPreviewMessage({ type: 'preview-hub:theme', theme: detail.theme });
       }
     };
+    document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('loom:panel-shown', onShown);
     window.addEventListener('loom:dev-reload', onDevReload);
     window.addEventListener('loom:panel-tab', onPanelTab);
     window.addEventListener('loom:settings-changed', onSettingsChanged);
     return () => {
-      clearInterval(poll);
+      stopPoll();
+      document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('loom:panel-shown', onShown);
       window.removeEventListener('loom:dev-reload', onDevReload);
       window.removeEventListener('loom:panel-tab', onPanelTab);
@@ -221,6 +251,19 @@ export function TrayPanel() {
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
+      if (event.isComposing) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        // 分层 Esc：先收起展开的快捷批复区，无展开项时再隐藏整个状态栏面板。
+        if (expandedId) {
+          setExpandedId(undefined);
+          setSelectedOptionKey(null);
+          setReplyText('');
+        } else {
+          void hidePanel().catch(() => undefined);
+        }
+        return;
+      }
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === ',') {
         event.preventDefault();
         void openMainFromPanel({ view: 'settings' });
@@ -238,7 +281,7 @@ export function TrayPanel() {
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectTab]);
+  }, [selectTab, expandedId]);
 
   const activeProjectDir = board.lastProjectDir || board.projectDirs?.[0] || '';
 
@@ -268,6 +311,13 @@ export function TrayPanel() {
         clearPreviewTimer();
         setPreviewStatus('ready');
         sendPreviewMessage({ type: 'preview-hub:theme', theme: themeRef.current });
+        return;
+      }
+
+      if (data.type === 'preview-hub:offline') {
+        clearPreviewTimer();
+        setPreviewStatus('offline');
+        setPreviewContentHeight(undefined);
         return;
       }
 
@@ -362,14 +412,26 @@ export function TrayPanel() {
       post(`/tasks/${task.id}/sessions/${sessionId}/stop`),
     );
 
-  const completeTask = (task: Task) =>
-    withTaskAction(task.id, async () => {
+  const completeTask = async (task: Task) => {
+    setBusyTaskId(task.id);
+    try {
       await post(`/tasks/${task.id}/complete`, {
         action: 'none',
+        checkGit: true,
         message: `feat: task ${task.title}`,
       });
       if (expandedId === task.id) setExpandedId(undefined);
-    });
+      await refresh();
+    } catch (error) {
+      const msg = (error as Error).message;
+      setToast(msg);
+      if (msg.includes('查看 diff')) {
+        void openMainFromPanel({ view: 'board', taskId: task.id });
+      }
+    } finally {
+      setBusyTaskId(undefined);
+    }
+  };
 
   const replyTask = (task: Task, sessionId: string, payload: string) =>
     withTaskAction(task.id, async () => {
@@ -450,6 +512,15 @@ export function TrayPanel() {
       </nav>
 
       <main className={`panel-body ${tab === 'preview' ? 'is-preview' : ''}`}>
+        {!connected && tab !== 'preview' && (
+          <div className="panel-offline-bar" role="alert">
+            <span>本地服务暂时断开</span>
+            <button type="button" className="panel-link-btn" onClick={() => void refresh()}>
+              <RotateCw size={11} />
+              重试
+            </button>
+          </div>
+        )}
         {tab === 'inbox' && (
           <div className="panel-scroll">
             <div className="panel-measure" ref={contentRef}>

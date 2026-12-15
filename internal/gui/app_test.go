@@ -49,8 +49,8 @@ func TestPanelOptionsAndFrame(t *testing.T) {
 	if opts.URL != "/?mode=panel&tab=preview" {
 		t.Fatalf("unexpected panel URL: %q", opts.URL)
 	}
-	if !opts.Frameless || !opts.AlwaysOnTop || !opts.HideOnEscape || !opts.HideOnFocusLost {
-		t.Fatalf("panel window options missing popover flags: %+v", opts)
+	if !opts.Frameless || !opts.AlwaysOnTop || opts.HideOnEscape || !opts.HideOnFocusLost {
+		t.Fatalf("panel window options unexpected popover flags: %+v", opts)
 	}
 	if opts.Mac.WindowClass != application.MacWindowClassPanel || !opts.Mac.PanelPreferences.NonActivating {
 		t.Fatalf("expected non-activating mac panel, got %+v", opts.Mac)

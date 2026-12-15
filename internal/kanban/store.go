@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -270,12 +271,29 @@ func (s *Store) Dir(id string) (string, error) {
 }
 
 func (s *Store) Save() {
-	s.Data.Revision++
+	prevRev := s.Data.Revision
+	s.Data.Revision = prevRev + 1
+	b, err := json.MarshalIndent(s.Data, "", "  ")
+	if err != nil {
+		s.Data.Revision = prevRev
+		log.Printf("loom store: marshal db.json failed: %v", err)
+		return
+	}
+
 	tmp := filepath.Join(s.Root, "db.json.tmp")
-	b, _ := json.MarshalIndent(s.Data, "", "  ")
-	_ = os.WriteFile(tmp, b, 0o600)
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		s.Data.Revision = prevRev
+		log.Printf("loom store: write %s failed: %v", tmp, err)
+		return
+	}
 	_ = os.Chmod(tmp, 0o600)
-	_ = os.Rename(tmp, filepath.Join(s.Root, "db.json"))
+
+	if err := os.Rename(tmp, filepath.Join(s.Root, "db.json")); err != nil {
+		s.Data.Revision = prevRev
+		_ = os.Remove(tmp)
+		log.Printf("loom store: rename %s failed: %v", tmp, err)
+		return
+	}
 }
 
 func (s *Store) Touch(task *Task) {

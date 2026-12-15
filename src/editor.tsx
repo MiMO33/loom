@@ -4,7 +4,7 @@ import type { Health, Mode, Settings, Task, TaskFile, Tool } from '../shared/typ
 import { ALL_TOOLS, DEFAULT_ARCHIVE_PATH, toolLabels } from '../shared/types';
 import { api, chooseFolder, post, shortPath } from './api';
 import { ToolMark } from './components';
-import { OrcaMarkdownEditor } from './markdown-editor/OrcaMarkdownEditor';
+import { OrcaMarkdownEditor, type OrcaMarkdownEditorHandle } from './markdown-editor/OrcaMarkdownEditor';
 
 interface Props {
   task?: Task;
@@ -14,9 +14,14 @@ interface Props {
   defaultProjectDir?: string;
   projectDirs?: string[];
   onProjectsChange?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
   onSaved: (task: Task) => void;
 }
 interface PendingFile { id: string; file: File; previewUrl?: string }
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 export function TaskEditor({
   task,
@@ -26,10 +31,11 @@ export function TaskEditor({
   defaultProjectDir = '',
   projectDirs = [],
   onProjectsChange,
+  onDirtyChange,
   onSaved,
 }: Props) {
   const defaultOneShot = task?.oneShot ?? settings?.defaultOneShot ?? true;
-  const [draft, setDraft] = useState({
+  const initialDraft = {
     title: task?.title || '',
     description: task?.description || '',
     tool: (task?.tool || settings?.defaultTool || 'claude') as Tool,
@@ -37,7 +43,9 @@ export function TaskEditor({
     oneShot: defaultOneShot,
     projectDir: task?.projectDir || defaultProjectDir || projectDirs[0] || '',
     archivePath: task?.archivePath || settings?.defaultArchivePath || DEFAULT_ARCHIVE_PATH,
-  });
+  };
+  const [draft, setDraft] = useState(initialDraft);
+  const baselineRef = useRef(initialDraft);
   const [saved, setSaved] = useState(task);
   const [pending, setPending] = useState<PendingFile[]>([]);
   const pendingRef = useRef<PendingFile[]>([]);
@@ -48,8 +56,29 @@ export function TaskEditor({
   const [error, setError] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const editorApiRef = useRef<OrcaMarkdownEditorHandle | null>(null);
   const archiveOnly = task?.status === 'done';
   const patch = (value: Partial<typeof draft>) => setDraft(current => ({ ...current, ...value }));
+
+  const isDirty =
+    pending.length > 0 ||
+    draft.title !== baselineRef.current.title ||
+    draft.description !== baselineRef.current.description ||
+    draft.tool !== baselineRef.current.tool ||
+    draft.mode !== baselineRef.current.mode ||
+    draft.oneShot !== baselineRef.current.oneShot ||
+    draft.projectDir !== baselineRef.current.projectDir ||
+    draft.archivePath !== baselineRef.current.archivePath;
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   useEffect(() => {
     return () => {
@@ -67,6 +96,9 @@ export function TaskEditor({
     if (!draft.projectDir && (defaultProjectDir || projectDirs[0])) {
       const next = defaultProjectDir || projectDirs[0] || '';
       if (next) {
+        if (!baselineRef.current.projectDir) {
+          baselineRef.current = { ...baselineRef.current, projectDir: next };
+        }
         setDraft(current => (current.projectDir ? current : { ...current, projectDir: next }));
       }
     }
@@ -134,14 +166,19 @@ export function TaskEditor({
     pendingRef.current = nextPending;
     setPending(nextPending);
     if (embed) {
-      setDraft(current => ({
-        ...current,
-        description:
-          current.description +
-          '\n' +
-          incoming.map(item => `![${item.file.name}](attachment:${item.id})`).join('\n') +
-          '\n',
-      }));
+      const imageItems = incoming
+        .filter(item => item.file.type.startsWith('image/'))
+        .map(item => ({ src: `attachment:${item.id}`, alt: item.file.name }));
+      if (imageItems.length > 0 && !editorApiRef.current?.insertImages(imageItems)) {
+        setDraft(current => ({
+          ...current,
+          description:
+            current.description +
+            '\n' +
+            imageItems.map(item => `![${item.alt}](${item.src})`).join('\n') +
+            '\n',
+        }));
+      }
     }
   }
 
@@ -194,6 +231,12 @@ export function TaskEditor({
         await post(`/tasks/${result.id}/run`, { projectDir: result.projectDir || effectiveProjectDir });
         result = { ...result, status: 'doing' };
       }
+      baselineRef.current = {
+        ...draft,
+        projectDir: effectiveProjectDir,
+        description: result.description,
+      };
+      onDirtyChange?.(false);
       onSaved(result);
     } catch (err) {
       setError((err as Error).message);
@@ -284,7 +327,7 @@ export function TaskEditor({
                     .then(dir => {
                       if (dir) void selectProjectDir(dir);
                     })
-                    .catch(() => undefined)
+                    .catch(err => setError((err as Error).message))
                 }
               >
                 <FolderOpen size={13} />
@@ -340,7 +383,7 @@ export function TaskEditor({
                 .then(dir => {
                   if (dir) patch({ archivePath: dir });
                 })
-                .catch(() => undefined)
+                .catch(err => setError((err as Error).message))
             }
           >
             <FolderOpen size={13} />
@@ -396,6 +439,14 @@ export function TaskEditor({
                       try {
                         await api(`/tasks/${saved.id}/files/${file.id}`, { method: 'DELETE' });
                         setExisting(current => current.filter(item => item.id !== file.id));
+                        const urlPattern = new RegExp(
+                          `!?\\[[^\\]]*\\]\\(${escapeRegExp(`/api/tasks/${saved.id}/files/${file.id}`)}\\)[ \\t]*\\n?`,
+                          'g',
+                        );
+                        setDraft(current => ({
+                          ...current,
+                          description: current.description.replace(urlPattern, ''),
+                        }));
                       } catch (err) {
                         setError((err as Error).message);
                       }
@@ -438,12 +489,27 @@ export function TaskEditor({
     </div>
   );
 
+  const canRunDirectly = !archiveOnly && (!saved || saved.status === 'todo');
+
   return (
     <form
       className={`task-editor ${wide && !archiveOnly ? 'task-editor-wide' : ''}`}
       onSubmit={event => {
         event.preventDefault();
         void save(false);
+      }}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing || busy) return;
+        const mod = event.metaKey || event.ctrlKey;
+        if (mod && event.key === 'Enter') {
+          event.preventDefault();
+          void save(canRunDirectly);
+          return;
+        }
+        if (mod && event.key.toLowerCase() === 's') {
+          event.preventDefault();
+          void save(false);
+        }
       }}
     >
       {error && (
@@ -462,10 +528,17 @@ export function TaskEditor({
               placeholder="输入任务标题…（留空则从需求生成）"
               value={draft.title}
               onChange={event => patch({ title: event.target.value })}
+              onKeyDown={event => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing && !event.metaKey && !event.ctrlKey) {
+                  event.preventDefault();
+                  editorApiRef.current?.focus();
+                }
+              }}
               disabled={busy}
             />
             <div className="editor-document-canvas">
               <OrcaMarkdownEditor
+                editorApiRef={editorApiRef}
                 value={draft.description}
                 onChange={description => patch({ description })}
                 placeholder="输入任务需求，输入 / 插入块，可直接粘贴图片…"
@@ -490,6 +563,12 @@ export function TaskEditor({
                   placeholder="输入任务标题…（留空则从需求生成）"
                   value={draft.title}
                   onChange={event => patch({ title: event.target.value })}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' && !event.nativeEvent.isComposing && !event.metaKey && !event.ctrlKey) {
+                      event.preventDefault();
+                      editorApiRef.current?.focus();
+                    }
+                  }}
                   disabled={busy}
                 />
               </label>
@@ -498,6 +577,7 @@ export function TaskEditor({
                   <label>详细需求</label>
                 </div>
                 <OrcaMarkdownEditor
+                  editorApiRef={editorApiRef}
                   value={draft.description}
                   onChange={description => patch({ description })}
                   placeholder="输入任务需求，输入 / 插入块，可直接粘贴图片…"
@@ -515,7 +595,7 @@ export function TaskEditor({
 
       <div className="editor-footer">
         <span className="muted">
-          {busy ? '正在保存…' : saved ? '⌘S 快速保存' : ''}
+          {busy ? '正在保存…' : canRunDirectly ? '⌘S 保存 · ⌘↵ 运行' : '⌘S / ⌘↵ 保存'}
         </span>
         <button type="submit" className="button" disabled={busy}>
           {saved ? '保存修改' : '放入 todo'}

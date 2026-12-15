@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -17,11 +16,10 @@ import (
 )
 
 type notifier struct {
-	once    sync.Once
-	ns      *notifications.NotificationService
-	err     error
-	h       *host
-	refused atomic.Bool
+	once sync.Once
+	ns   *notifications.NotificationService
+	err  error
+	h    *host
 }
 
 func (n *notifier) start() error {
@@ -55,8 +53,20 @@ func (n *notifier) allowed() bool {
 		return true
 	}
 	ok, err := n.ns.RequestNotificationAuthorization()
-	n.refused.Store(err == nil && !ok)
 	return err == nil && ok
+}
+
+// ensureAuthorized 触发一次授权检查/请求，最多等待 timeout，避免阻塞设置接口同时尽快同步最新权限状态。
+func (n *notifier) ensureAuthorized(timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = n.allowed()
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+	}
 }
 
 func (n *notifier) problem() string {
@@ -68,9 +78,7 @@ func (n *notifier) problem() string {
 	if n.start() != nil {
 		return "unavailable"
 	}
-	if !n.refused.Load() {
-		return ""
-	}
+	// 直接根据系统实时授权状态判断，避免内存状态与系统设置不同步。
 	if ok, err := n.ns.CheckNotificationAuthorization(); err == nil && !ok {
 		return "denied"
 	}

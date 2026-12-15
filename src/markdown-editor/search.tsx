@@ -283,6 +283,7 @@ export function RichMarkdownSearchBar({
                   search.moveToMatch(1);
                 } else if (e.key === 'Escape') {
                   e.preventDefault();
+                  e.stopPropagation();
                   search.closeSearch();
                 }
               }}

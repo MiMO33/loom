@@ -65,7 +65,8 @@ func panelOptions(initialTab string) application.WebviewWindowOptions {
 		Frameless:       true,
 		AlwaysOnTop:     true,
 		DisableResize:   true,
-		HideOnEscape:    true,
+		// 关闭原生 HideOnEscape，交由前端统一分层处理 Esc（先收起展开的快捷批复，再隐藏面板）。
+		HideOnEscape:    false,
 		HideOnFocusLost: true,
 		BackgroundType:  application.BackgroundTypeTranslucent,
 		Mac: application.MacWindow{

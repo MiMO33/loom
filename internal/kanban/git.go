@@ -180,6 +180,42 @@ func Review(task *Task) (*GitReview, error) {
 		diff = diff[:500000]
 	}
 
+	// 检查任务开始后的区间 Baseline.Head..current.Head 是否存在 Agent 自行提交的 commit。
+	var (
+		committedHash    string
+		committedMessage string
+		committedFiles   []string
+		committedDiff    string
+	)
+	baseHead := task.Baseline.Head
+	if baseHead != "" && current.Head != "" && current.Head != baseHead {
+		if res := findTaskCommit(root, baseHead, task.ID, false); res != nil {
+			committedHash = res.Hash
+			committedMessage = res.Message
+		} else if _, err := Git(root, "merge-base", "--is-ancestor", baseHead, current.Head); err == nil {
+			if msg, err := Git(root, "show", "-s", "--format=%B", current.Head); err == nil {
+				committedHash = current.Head
+				committedMessage = strings.TrimSpace(msg)
+			}
+		}
+		if committedHash != "" {
+			if nameRaw, err := Git(root, "diff", "--name-only", baseHead+".."+committedHash); err == nil && nameRaw != "" {
+				for _, line := range strings.Split(nameRaw, "\n") {
+					if f := strings.TrimSpace(line); f != "" {
+						committedFiles = append(committedFiles, f)
+					}
+				}
+				slices.Sort(committedFiles)
+			}
+			if cdiff, err := Git(root, "diff", "--binary", baseHead+".."+committedHash); err == nil {
+				if len(cdiff) > 500000 {
+					cdiff = cdiff[:500000]
+				}
+				committedDiff = cdiff
+			}
+		}
+	}
+
 	tokenPayload, _ := json.Marshal(map[string]any{
 		"head":   current.Head,
 		"branch": current.Branch,
@@ -187,15 +223,19 @@ func Review(task *Task) (*GitReview, error) {
 	})
 
 	return &GitReview{
-		Available: true,
-		Root:      root,
-		Branch:    current.Branch,
-		Head:      current.Head,
-		Files:     files,
-		Excluded:  excluded,
-		Blocked:   blocked,
-		Diff:      diff,
-		Token:     shaHex(tokenPayload),
+		Available:        true,
+		Root:             root,
+		Branch:           current.Branch,
+		Head:             current.Head,
+		Files:            files,
+		Excluded:         excluded,
+		Blocked:          blocked,
+		Diff:             diff,
+		Token:            shaHex(tokenPayload),
+		CommittedHash:    committedHash,
+		CommittedMessage: committedMessage,
+		CommittedFiles:   committedFiles,
+		CommittedDiff:    committedDiff,
 	}, nil
 }
 

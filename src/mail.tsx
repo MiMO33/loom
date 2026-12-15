@@ -241,6 +241,30 @@ export function MailInbox({
     if (activeTask) void runAction(() => post(`/tasks/${activeTask.id}/open`, { fileId }));
   };
 
+  async function completeActiveTask(task: Task) {
+    setBusy(true);
+    setError('');
+    try {
+      await post(`/tasks/${task.id}/complete`, {
+        action: 'none',
+        checkGit: true,
+        message: `feat: task ${task.title}`,
+      });
+      await refresh();
+      notify('任务已完成');
+    } catch (err) {
+      const msg = (err as Error).message;
+      if (msg.includes('查看 diff')) {
+        notify(msg);
+        onOpenDetail(task);
+      } else {
+        setError(msg);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="inbox-shell">
       <aside className="inbox-list-pane">
@@ -491,16 +515,7 @@ export function MailInbox({
                           type="button"
                           className="button small"
                           disabled={busy}
-                          onClick={() =>
-                            void runAction(
-                              () =>
-                                post(`/tasks/${activeTask.id}/complete`, {
-                                  action: 'none',
-                                  message: `feat: task ${activeTask.title}`,
-                                }),
-                              '任务已完成',
-                            )
-                          }
+                          onClick={() => void completeActiveTask(activeTask)}
                         >
                           <Check size={13} />
                           完成
@@ -524,16 +539,7 @@ export function MailInbox({
                           type="button"
                           className="button small"
                           disabled={busy}
-                          onClick={() =>
-                            void runAction(
-                              () =>
-                                post(`/tasks/${activeTask.id}/complete`, {
-                                  action: 'none',
-                                  message: `feat: task ${activeTask.title}`,
-                                }),
-                              '任务已完成',
-                            )
-                          }
+                          onClick={() => void completeActiveTask(activeTask)}
                         >
                           <Check size={13} />
                           完成

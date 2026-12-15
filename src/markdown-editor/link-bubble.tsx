@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/react';
 import { Check, Copy, ExternalLink, Pencil, Trash2, X } from 'lucide-react';
-import { copyText, openExternal } from '../api';
+import { copyText, currentPageZoom, openExternal } from '../api';
 
 export type LinkBubbleState = {
   href: string;
@@ -18,9 +18,10 @@ export function getLinkBubblePosition(
     const { from } = editor.state.selection;
     const coords = editor.view.coordsAtPos(from);
     const rect = rootEl.getBoundingClientRect();
+    const zoom = currentPageZoom();
     return {
-      left: Math.max(8, coords.left - rect.left),
-      top: coords.bottom - rect.top + 6,
+      left: Math.max(8, (coords.left - rect.left) / zoom),
+      top: (coords.bottom - rect.top) / zoom + 6,
     };
   } catch {
     return null;

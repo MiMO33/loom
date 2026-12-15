@@ -106,6 +106,15 @@ export function applyThemeAndZoom(theme?: string, textSize?: number) {
   }
 }
 
+// 面板模式由 WKWebView 原生 pageZoom 缩放，CSS zoom 恒为 1；浏览器主界面读取 --zoom 用于折算浮层定位坐标。
+export function currentPageZoom(): number {
+  if (typeof document === 'undefined') return 1;
+  if (document.body.classList.contains('is-panel')) return 1;
+  const raw = getComputedStyle(document.documentElement).getPropertyValue('--zoom').trim();
+  const parsed = Number.parseFloat(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+}
+
 export function duration(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   const hours = Math.floor(seconds / 3600);
@@ -228,7 +237,8 @@ export function confirmAction(title: string, message: string, actionLabel = '确
     requestAnimationFrame(() => {
       if (!dialog.isConnected) return;
       dialog.showModal();
-      accept.focus({ preventScroll: true });
+      // 遵循 Apple HIG：破坏性确认弹窗默认聚焦安全的「取消」按钮，防止误触 Enter 丢失数据。
+      cancel.focus({ preventScroll: true });
     });
   });
 }

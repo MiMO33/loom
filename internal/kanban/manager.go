@@ -83,6 +83,7 @@ type Manager struct {
 	OnTaskEnd   func(TaskNotifyEvent)
 	mu          sync.Mutex
 	ticking     bool
+	closed      bool
 	completing  map[string]bool
 	launching   map[string]bool
 	repoLocks   map[string]bool
@@ -90,6 +91,7 @@ type Manager struct {
 	awakeCancel func()
 	stopCh      chan struct{}
 	stopOnce    sync.Once
+	tickWg      sync.WaitGroup
 }
 
 func NewManager(opts ManagerOptions) (*Manager, error) {
@@ -111,7 +113,9 @@ func (m *Manager) Lock()   { m.mu.Lock() }
 func (m *Manager) Unlock() { m.mu.Unlock() }
 
 func (m *Manager) Start() {
+	m.tickWg.Add(1)
 	go func() {
+		defer m.tickWg.Done()
 		_ = m.Tick()
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
@@ -130,7 +134,10 @@ func (m *Manager) Close() {
 	m.stopOnce.Do(func() {
 		close(m.stopCh)
 	})
+	// 等待后台 Tick 轮询彻底退出后再清理 caffeinate，杜绝竞态重拉。
+	m.tickWg.Wait()
 	m.mu.Lock()
+	m.closed = true
 	if m.awakeCancel != nil {
 		m.awakeCancel()
 		m.awakeCancel = nil
@@ -732,13 +739,20 @@ type AttachResult struct {
 }
 
 func (m *Manager) Attach(task *Task, session *Session, openTerminal bool) (*AttachResult, error) {
-	if session.Kind != "work" {
+	m.mu.Lock()
+	kind := session.Kind
+	taskStatus := task.Status
+	sessMode := session.Mode
+	sessStatus := session.Status
+	m.mu.Unlock()
+
+	if kind != "work" {
 		return nil, Fail("归档 Agent 不支持 attach。", http.StatusBadRequest)
 	}
-	if task.Status == StatusDone {
+	if taskStatus == StatusDone {
 		return nil, Fail("任务已完成。", http.StatusConflict)
 	}
-	if session.Mode == ModeHeadless || session.Status == SessionEnded {
+	if sessMode == ModeHeadless || sessStatus == SessionEnded {
 		if _, err := m.Chat(task, session, "继续本任务，保留此前上下文。等待用户的下一条指令。", ModeTmux); err != nil {
 			return nil, err
 		}
@@ -747,9 +761,10 @@ func (m *Manager) Attach(task *Task, session *Session, openTerminal bool) (*Atta
 	cwd := m.workingDir(task)
 	script := filepath.Join(m.RunDir(task, session), "attach.command")
 	termChoice := m.Store.Data.Settings.SessionTerminal
+	tmuxName := session.TmuxName
 	m.mu.Unlock()
 
-	tmuxCmd := "tmux attach-session -t " + Quote(session.TmuxName)
+	tmuxCmd := "tmux attach-session -t " + Quote(tmuxName)
 	command := tmuxCmd
 	if cwd != "" {
 		command = "cd " + Quote(cwd) + " && " + tmuxCmd
@@ -759,7 +774,7 @@ func (m *Manager) Attach(task *Task, session *Session, openTerminal bool) (*Atta
 	if p, err := exec.LookPath("tmux"); err == nil && p != "" {
 		tmuxBin = p
 	}
-	execTmux := "exec " + Quote(tmuxBin) + " attach-session -t " + Quote(session.TmuxName)
+	execTmux := "exec " + Quote(tmuxBin) + " attach-session -t " + Quote(tmuxName)
 	scriptLines := []string{"#!/bin/sh"}
 	if cwd != "" {
 		scriptLines = append(scriptLines,
@@ -817,11 +832,13 @@ func (m *Manager) stopLocked(task *Task, session *Session) error {
 	if session.Status == SessionEnded {
 		return nil
 	}
+	var killPID int
 	if session.Mode == ModeTmux && session.TmuxName != "" {
 		_ = exec.Command("tmux", "kill-session", "-t", session.TmuxName).Run()
 	} else if session.PID > 0 {
-		_ = syscall.Kill(-session.PID, syscall.SIGTERM)
-		_ = syscall.Kill(session.PID, syscall.SIGTERM)
+		killPID = session.PID
+		_ = syscall.Kill(-killPID, syscall.SIGTERM)
+		_ = syscall.Kill(killPID, syscall.SIGTERM)
 	}
 	m.transition(session, SessionEnded, "")
 	code := 130
@@ -841,6 +858,18 @@ func (m *Manager) stopLocked(task *Task, session *Session) error {
 		}
 	}
 	m.Store.Touch(task)
+	m.syncAwakeLocked()
+
+	// 若 SIGTERM 2 秒后进程组仍未退出，补发 SIGKILL 防止僵尸子进程残留。
+	if killPID > 0 {
+		go func(pid int) {
+			time.Sleep(2 * time.Second)
+			if err := syscall.Kill(pid, 0); err == nil || errors.Is(err, syscall.EPERM) {
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}(killPID)
+	}
 	return nil
 }
 
@@ -1065,7 +1094,10 @@ func (m *Manager) applyEventLocked(task *Task, session *Session, ev Event) {
 }
 
 func (m *Manager) GitReview(task *Task) (*GitReview, error) {
-	return Review(task)
+	m.mu.Lock()
+	snap := cloneTask(task)
+	m.mu.Unlock()
+	return Review(snap)
 }
 
 func (m *Manager) Finish(task *Task, automatic bool, action, message, token string) error {
@@ -1160,8 +1192,12 @@ func (m *Manager) Finish(task *Task, automatic bool, action, message, token stri
 		expectTok = info.Token
 	}
 
+	m.mu.Lock()
+	taskSnap := cloneTask(task)
+	m.mu.Unlock()
+
 	if automatic || action == "none" {
-		gitRes, err := DetectTaskGitResult(task, automatic)
+		gitRes, err := DetectTaskGitResult(taskSnap, automatic)
 		if err != nil {
 			m.mu.Lock()
 			if task.Status != StatusDone {
@@ -1176,9 +1212,9 @@ func (m *Manager) Finish(task *Task, automatic bool, action, message, token stri
 		m.Store.Touch(task)
 		m.mu.Unlock()
 	} else {
-		needCommit := task.Git == nil || task.Git.Status != "committed" || len(info.Files) > 0 || info.Head != task.Git.Hash
+		needCommit := taskSnap.Git == nil || taskSnap.Git.Status != "committed" || len(info.Files) > 0 || info.Head != taskSnap.Git.Hash
 		if needCommit {
-			gitRes, err := CommitTask(task, expectTok, filepath.Join(taskDir, "commit-message.txt"))
+			gitRes, err := CommitTask(taskSnap, expectTok, filepath.Join(taskDir, "commit-message.txt"))
 			if err != nil {
 				m.mu.Lock()
 				if task.Status != StatusDone {
@@ -1199,7 +1235,10 @@ func (m *Manager) Finish(task *Task, automatic bool, action, message, token stri
 	}
 
 	if action == "pr" {
-		if task.Baseline == nil {
+		m.mu.Lock()
+		prSnap := cloneTask(task)
+		m.mu.Unlock()
+		if prSnap.Baseline == nil {
 			err := Fail("工作目录未使用 Git，无法创建 PR。", http.StatusBadRequest)
 			m.mu.Lock()
 			task.Status = StatusWaiting
@@ -1207,7 +1246,7 @@ func (m *Manager) Finish(task *Task, automatic bool, action, message, token stri
 			m.mu.Unlock()
 			return err
 		}
-		prURL, err := CreatePR(task, filepath.Join(taskDir, "pr-body.md"))
+		prURL, err := CreatePR(prSnap, filepath.Join(taskDir, "pr-body.md"))
 		if err != nil {
 			m.mu.Lock()
 			task.Status = StatusWaiting
@@ -1216,6 +1255,9 @@ func (m *Manager) Finish(task *Task, automatic bool, action, message, token stri
 			return err
 		}
 		m.mu.Lock()
+		if task.Git == nil {
+			task.Git = &GitResult{Status: "unchanged", Automatic: automatic}
+		}
 		task.Git.PRURL = prURL
 		m.mu.Unlock()
 	}
@@ -1567,6 +1609,8 @@ func (m *Manager) Tick() error {
 		}
 		m.syncAwakeLocked()
 		needAutoArchive := task.Status == StatusDone && task.Archive.Status == "idle" && !m.completing[task.ID] && !needAutoFinish
+		autoFinishTitle := task.Title
+		autoFinishID := task.ID
 		m.mu.Unlock()
 
 		if notifyEv != nil {
@@ -1574,7 +1618,7 @@ func (m *Manager) Tick() error {
 		}
 
 		if needAutoFinish {
-			msg := fmt.Sprintf("feat: task %s\n\n- 完成任务 %s 的改动。", task.Title, task.ID)
+			msg := fmt.Sprintf("feat: task %s\n\n- 完成任务 %s 的改动。", autoFinishTitle, autoFinishID)
 			if err := m.Finish(task, true, "commit", msg, ""); err != nil {
 				m.mu.Lock()
 				task.Status = StatusWaiting

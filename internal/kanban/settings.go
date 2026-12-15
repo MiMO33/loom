@@ -1,7 +1,9 @@
 package kanban
 
 import (
+	"bytes"
 	"context"
+	"encoding/xml"
 	"fmt"
 	"os"
 	"os/exec"
@@ -156,16 +158,99 @@ func IsLoginEnabled() bool {
 	return false
 }
 
+func xmlEscape(s string) string {
+	var buf bytes.Buffer
+	_ = xml.EscapeText(&buf, []byte(s))
+	return buf.String()
+}
+
+// preferredLoginExecutable 优先返回同目录/同项目下的 loom.app/Contents/MacOS/loom，
+// 以确保开机自启的进程具备 macOS Bundle 身份（支持系统通知与原生权限），不存在时回退 SelfBin。
+func preferredLoginExecutable() string {
+	exe := SelfBin()
+	slash := filepath.ToSlash(exe)
+	if strings.HasSuffix(slash, ".app/Contents/MacOS/loom") {
+		return exe
+	}
+	dir := filepath.Dir(exe)
+	candidates := []string{
+		filepath.Join(dir, "loom.app", "Contents", "MacOS", "loom"),
+		filepath.Join(filepath.Dir(dir), "loom.app", "Contents", "MacOS", "loom"),
+	}
+	for _, c := range candidates {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			if resolved, err := filepath.EvalSymlinks(c); err == nil {
+				return resolved
+			}
+			return c
+		}
+	}
+	return exe
+}
+
+func buildLoginPlist(exe, workDir, logDir string) string {
+	// KeepAlive 仅在非 0 异常退出时重启，确保点击菜单栏「退出 Loom」（exit 0）后绝不复活。
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key><string>%s</string>
+	<key>ProgramArguments</key>
+	<array><string>%s</string><string>tray</string></array>
+	<key>WorkingDirectory</key><string>%s</string>
+	<key>RunAtLoad</key><true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key><false/>
+	</dict>
+	<key>LimitLoadToSessionType</key><string>Aqua</string>
+	<key>ProcessType</key><string>Interactive</string>
+	<key>AbandonProcessGroup</key><true/>
+	<key>StandardOutPath</key><string>%s</string>
+	<key>StandardErrorPath</key><string>%s</string>
+</dict>
+</plist>
+`,
+		xmlEscape(launchAgentLabel),
+		xmlEscape(exe),
+		xmlEscape(workDir),
+		xmlEscape(filepath.Join(logDir, "daemon.log")),
+		xmlEscape(filepath.Join(logDir, "daemon.err.log")),
+	)
+}
+
+func runLaunchctl(args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/launchctl", args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return fmt.Errorf("launchctl %s: %s", strings.Join(args, " "), msg)
+		}
+		return err
+	}
+	return nil
+}
+
 func SetLoginEnabled(on bool) error {
 	p := launchAgentPath()
+	domain := fmt.Sprintf("gui/%d", os.Getuid())
+
+	// 无论开启或关闭，先 best-effort 卸载旧标签与当前标签，忽略未加载错误。
+	_ = runLaunchctl("bootout", domain+"/"+legacyLaunchAgentLabel)
+	_ = runLaunchctl("bootout", domain+"/"+launchAgentLabel)
 	_ = os.Remove(legacyLaunchAgentPath())
+
 	if !on {
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		return nil
 	}
-	exe := SelfBin()
+
+	exe := preferredLoginExecutable()
 	home, _ := os.UserHomeDir()
 	logDir := filepath.Join(home, ".local", "share", "loom")
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -178,29 +263,22 @@ func SetLoginEnabled(on bool) error {
 	if strings.Contains(filepath.ToSlash(exe), ".app/Contents/MacOS/") {
 		workDir = filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(exe))))
 	}
-	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>Label</key><string>%s</string>
-	<key>ProgramArguments</key>
-	<array><string>%s</string><string>tray</string></array>
-	<key>WorkingDirectory</key><string>%s</string>
-	<key>RunAtLoad</key><true/>
-	<key>KeepAlive</key><true/>
-	<key>LimitLoadToSessionType</key><string>Aqua</string>
-	<key>ProcessType</key><string>Interactive</string>
-	<key>AbandonProcessGroup</key><true/>
-	<key>StandardOutPath</key><string>%s</string>
-	<key>StandardErrorPath</key><string>%s</string>
-</dict>
-</plist>
-`, launchAgentLabel, exe, workDir, filepath.Join(logDir, "daemon.log"), filepath.Join(logDir, "daemon.err.log"))
+
+	plist := buildLoginPlist(exe, workDir, logDir)
 	tmp := p + ".tmp"
 	if err := os.WriteFile(tmp, []byte(plist), 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, p)
+	if err := os.Rename(tmp, p); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+
+	// 将新 plist 注册到当前 GUI launchd 域，使设置立刻生效。
+	if err := runLaunchctl("bootstrap", domain, p); err != nil {
+		return err
+	}
+	return nil
 }
 
 var terminalAppsOnce sync.Once
@@ -282,6 +360,26 @@ func tildePath(p string) string {
 	return p
 }
 
+// loomProjectRoot 提取同一项目仓库下 ./loom 或 loom.app/Contents/MacOS/loom 的根目录。
+func loomProjectRoot(p string) (string, bool) {
+	resolved, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		resolved, err = filepath.Abs(p)
+		if err != nil {
+			return "", false
+		}
+	}
+	slash := filepath.ToSlash(filepath.Clean(resolved))
+	const bundleSuffix = "/loom.app/Contents/MacOS/loom"
+	if strings.HasSuffix(slash, bundleSuffix) {
+		return strings.TrimSuffix(slash, bundleSuffix), true
+	}
+	if filepath.Base(resolved) == "loom" {
+		return filepath.ToSlash(filepath.Dir(resolved)), true
+	}
+	return "", false
+}
+
 func sameExecutable(a, b string) bool {
 	if a == "" || b == "" {
 		return false
@@ -291,9 +389,58 @@ func sameExecutable(a, b string) bool {
 	if err1 == nil && err2 == nil && ra == rb {
 		return true
 	}
-	ia, err1 := os.Stat(a)
-	ib, err2 := os.Stat(b)
-	return err1 == nil && err2 == nil && os.SameFile(ia, ib)
+	ia, errA := os.Stat(a)
+	ib, errB := os.Stat(b)
+	if errA != nil || errB != nil || ia.IsDir() || ib.IsDir() {
+		return false
+	}
+	if os.SameFile(ia, ib) {
+		return true
+	}
+
+	// 同仓构建产物 ./loom 与 loom.app/Contents/MacOS/loom 视为同一应用，避免从 .app 运行时误报 CLI 副本冲突。
+	rootA, okA := loomProjectRoot(a)
+	rootB, okB := loomProjectRoot(b)
+	return okA && okB && rootA != "" && rootA == rootB
+}
+
+func probeShell(name, bin string) (foundCmd string, pathDirs []string, known bool) {
+	runProbe := func(flags, script string) (string, []string, bool) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, flags, script)
+		cmd.Stdin = nil
+		out, err := cmd.Output()
+		if err != nil {
+			return "", nil, false
+		}
+		text := string(out)
+		startIdx := strings.LastIndex(text, "__LOOM_CMD__\n")
+		pathIdx := strings.LastIndex(text, "\n__LOOM_PATH__\n")
+		endIdx := strings.LastIndex(text, "\n__LOOM_END__")
+		if startIdx < 0 || pathIdx < startIdx || endIdx < pathIdx {
+			return "", nil, false
+		}
+		cmdPart := strings.TrimSpace(text[startIdx+len("__LOOM_CMD__\n") : pathIdx])
+		pathPart := strings.TrimSpace(text[pathIdx+len("\n__LOOM_PATH__\n") : endIdx])
+		var dirs []string
+		if pathPart != "" {
+			dirs = filepath.SplitList(pathPart)
+		}
+		return cmdPart, dirs, true
+	}
+
+	if name == "fish" {
+		fishScript := `printf '\n__LOOM_CMD__\n'; command -v loom 2>/dev/null; or true; printf '\n__LOOM_PATH__\n%s\n__LOOM_END__\n' (string join : $PATH)`
+		return runProbe("-lc", fishScript)
+	}
+
+	posixScript := `printf '\n__LOOM_CMD__\n'; command -v loom 2>/dev/null || true; printf '\n__LOOM_PATH__\n%s\n__LOOM_END__\n' "$PATH"`
+	// zsh / bash 优先以交互式登录 Shell (-ilc) 探查，确保读取 ~/.zshrc / ~/.bashrc 中追加的 PATH。
+	if c, d, ok := runProbe("-ilc", posixScript); ok {
+		return c, d, true
+	}
+	return runProbe("-lc", posixScript)
 }
 
 func ReadCLIStatus() *CLIStatus {
@@ -333,19 +480,7 @@ func ReadCLIStatus() *CLIStatus {
 			continue
 		}
 		isDef := sd.name == defaultShell
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		out, err := exec.CommandContext(ctx, sd.bin, "-lc", "command -v loom 2>/dev/null || true; printf '\\n__PATH__\\n%s' \"$PATH\"").Output()
-		cancel()
-		known := err == nil
-		var foundCmd string
-		var pathDirs []string
-		if known {
-			parts := strings.SplitN(string(out), "\n__PATH__\n", 2)
-			foundCmd = strings.TrimSpace(parts[0])
-			if len(parts) > 1 {
-				pathDirs = filepath.SplitList(strings.TrimSpace(parts[1]))
-			}
-		}
+		foundCmd, pathDirs, known := probeShell(sd.name, sd.bin)
 		ours := foundCmd != "" && sameExecutable(foundCmd, exe)
 		hasDir := slices.Contains(pathDirs, localBin)
 		sh := CLIShell{
@@ -381,9 +516,13 @@ func InstallCLI(shellName string) (*CLIStatus, error) {
 		return nil, err
 	}
 	linkPath := filepath.Join(localBin, "loom")
-	_ = os.Remove(linkPath)
-	if err := os.Symlink(exe, linkPath); err != nil {
-		return nil, err
+
+	// 若 ~/.local/bin/loom 已指向同源有效可执行文件（如仓库根目录 ./loom），保留不破坏。
+	if !sameExecutable(linkPath, exe) {
+		_ = os.Remove(linkPath)
+		if err := os.Symlink(exe, linkPath); err != nil {
+			return nil, err
+		}
 	}
 
 	if shellName != "" {
@@ -424,6 +563,14 @@ func InstallCLI(shellName string) (*CLIStatus, error) {
 }
 
 func (m *Manager) syncAwakeLocked() {
+	if m.closed {
+		if m.awakeCancel != nil {
+			m.awakeCancel()
+			m.awakeCancel = nil
+			m.awakeMode = 0
+		}
+		return
+	}
 	s := m.Store.Data.Settings.Normalized()
 	hasRunning := false
 	for _, t := range m.Store.Data.Tasks {

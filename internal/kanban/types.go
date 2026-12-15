@@ -25,7 +25,8 @@ const (
 	SessionAwaiting SessionStatus = "awaiting"
 	SessionEnded    SessionStatus = "ended"
 
-	DefaultArchivePath = "/tmp"
+	// 默认归档到用户主目录下的持久化笔记目录，避免 /tmp 重启丢失。
+	DefaultArchivePath = "~/.loom/notes"
 )
 
 var ValidTools = []Tool{ToolClaude, ToolCodex, ToolPi, ToolGemini, ToolOpenCode, ToolCursor}
@@ -171,15 +172,87 @@ type Health struct {
 }
 
 type GitReview struct {
-	Available bool     `json:"available"`
-	Root      string   `json:"root,omitempty"`
-	Branch    string   `json:"branch,omitempty"`
-	Head      string   `json:"head,omitempty"`
-	Diff      string   `json:"diff"`
-	Files     []string `json:"files"`
-	Excluded  []string `json:"excluded"`
-	Blocked   string   `json:"blocked,omitempty"`
-	Token     string   `json:"token"`
+	Available        bool     `json:"available"`
+	Root             string   `json:"root,omitempty"`
+	Branch           string   `json:"branch,omitempty"`
+	Head             string   `json:"head,omitempty"`
+	Diff             string   `json:"diff"`
+	Files            []string `json:"files"`
+	Excluded         []string `json:"excluded"`
+	Blocked          string   `json:"blocked,omitempty"`
+	Token            string   `json:"token"`
+	CommittedHash    string   `json:"committedHash,omitempty"`
+	CommittedMessage string   `json:"committedMessage,omitempty"`
+	CommittedFiles   []string `json:"committedFiles,omitempty"`
+	CommittedDiff    string   `json:"committedDiff,omitempty"`
+}
+
+// cloneSession 深拷贝 Session，供持锁外响应序列化与异步读取使用，避免并发数据竞态。
+func cloneSession(s *Session) *Session {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	if s.ExitCode != nil {
+		code := *s.ExitCode
+		cp.ExitCode = &code
+	}
+	if s.Messages != nil {
+		cp.Messages = make([]Message, len(s.Messages))
+		for i, m := range s.Messages {
+			if m.Mail != nil {
+				mailCopy := *m.Mail
+				if m.Mail.Options != nil {
+					mailCopy.Options = append([]MailOption(nil), m.Mail.Options...)
+				}
+				m.Mail = &mailCopy
+			}
+			cp.Messages[i] = m
+		}
+	}
+	if s.RecentEvents != nil {
+		cp.RecentEvents = append([]string(nil), s.RecentEvents...)
+	}
+	return &cp
+}
+
+// cloneTask 深拷贝 Task 及其全部切片、映射与指针字段，保证锁外读取和 JSON 编码无竞态。
+func cloneTask(t *Task) *Task {
+	if t == nil {
+		return nil
+	}
+	cp := *t
+	if t.Input != nil {
+		cp.Input = append([]TaskFile(nil), t.Input...)
+	}
+	if t.Output != nil {
+		cp.Output = append([]TaskFile(nil), t.Output...)
+	}
+	if t.Sessions != nil {
+		cp.Sessions = make([]*Session, len(t.Sessions))
+		for i, s := range t.Sessions {
+			cp.Sessions[i] = cloneSession(s)
+		}
+	}
+	if t.Baseline != nil {
+		b := *t.Baseline
+		if t.Baseline.Dirty != nil {
+			b.Dirty = make(map[string]string, len(t.Baseline.Dirty))
+			for k, v := range t.Baseline.Dirty {
+				b.Dirty[k] = v
+			}
+		}
+		cp.Baseline = &b
+	}
+	if t.Git != nil {
+		g := *t.Git
+		cp.Git = &g
+	}
+	if t.Completion != nil {
+		c := *t.Completion
+		cp.Completion = &c
+	}
+	return &cp
 }
 
 type Event struct {

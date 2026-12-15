@@ -71,6 +71,11 @@ import {
 
 export type MarkdownEditorMode = 'rich' | 'source' | 'preview';
 
+export interface OrcaMarkdownEditorHandle {
+  focus: () => void;
+  insertImages: (items: { src: string; alt: string }[]) => boolean;
+}
+
 export interface OrcaMarkdownEditorProps {
   value: string;
   onChange: (next: string) => void;
@@ -81,6 +86,7 @@ export interface OrcaMarkdownEditorProps {
   onSave?: (currentValue: string) => void;
   onPasteOrDropFiles?: (files: File[]) => void;
   resolveImageSrc?: (src: string) => string;
+  editorApiRef?: React.MutableRefObject<OrcaMarkdownEditorHandle | null>;
 }
 
 function getClipboardImageFiles(data: DataTransfer | null | undefined): File[] {
@@ -107,6 +113,7 @@ export function OrcaMarkdownEditor({
   onSave,
   onPasteOrDropFiles,
   resolveImageSrc,
+  editorApiRef,
 }: OrcaMarkdownEditorProps): React.JSX.Element {
   const [mode, setMode] = useState<MarkdownEditorMode>(defaultMode);
   const [showToc, setShowToc] = useState(false);
@@ -120,8 +127,13 @@ export function OrcaMarkdownEditor({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const sourceTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const editorRef = useRef<Editor | null>(null);
   const applyingExternalRef = useRef(false);
+  const modeRef = useRef<MarkdownEditorMode>(mode);
+  modeRef.current = mode;
+  const valueRef = useRef(value);
+  valueRef.current = value;
 
   const frontMatter = useMemo(() => extractFrontMatter(value), [value]);
   const bodyValue = frontMatter ? frontMatter.body : value;
@@ -309,6 +321,7 @@ export function OrcaMarkdownEditor({
             }
             if (event.key === 'Escape') {
               event.preventDefault();
+              event.stopPropagation();
               setSlashMenu(null);
               return true;
             }
@@ -410,8 +423,58 @@ export function OrcaMarkdownEditor({
   }, [editor, bodyValue]);
 
   useEffect(() => {
+    if (!editorApiRef) return;
+    editorApiRef.current = {
+      focus: () => {
+        if (modeRef.current === 'source') {
+          sourceTextareaRef.current?.focus();
+        } else if (modeRef.current === 'rich') {
+          editorRef.current?.commands.focus();
+        }
+      },
+      insertImages: items => {
+        if (!items.length) return false;
+        if (modeRef.current === 'rich' && editorRef.current && !editorRef.current.isDestroyed) {
+          // 在当前光标选区直接插入图片节点，避免外部 setContent 重置光标。
+          editorRef.current
+            .chain()
+            .focus()
+            .insertContent(items.map(item => ({ type: 'image', attrs: { src: item.src, alt: item.alt } })))
+            .run();
+          return true;
+        }
+        if (modeRef.current === 'source') {
+          const el = sourceTextareaRef.current;
+          const cur = valueRef.current;
+          const snippet = items.map(item => `![${item.alt}](${item.src})`).join('\n');
+          const start = el ? el.selectionStart : cur.length;
+          const end = el ? el.selectionEnd : cur.length;
+          const prefix = start > 0 && cur[start - 1] !== '\n' ? '\n' : '';
+          const suffix = end < cur.length && cur[end] !== '\n' ? '\n' : '';
+          const inserted = prefix + snippet + suffix;
+          const next = cur.slice(0, start) + inserted + cur.slice(end);
+          onChangeRef.current(next);
+          if (el) {
+            const caret = start + inserted.length;
+            requestAnimationFrame(() => {
+              el.focus();
+              el.selectionStart = el.selectionEnd = caret;
+            });
+          }
+          return true;
+        }
+        return false;
+      },
+    };
+    return () => {
+      editorApiRef.current = null;
+    };
+  }, [editorApiRef]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!rootRef.current || !rootRef.current.contains(e.target as Node)) return;
+      if (e.isComposing) return;
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === 'f') {
         if (mode === 'rich') {
@@ -419,11 +482,39 @@ export function OrcaMarkdownEditor({
           e.stopPropagation();
           search.openSearch(e.altKey);
         }
+        return;
+      }
+      // 编辑器内部浮层按 Esc 优先关闭自身并阻断冒泡，防止误关外层弹窗。
+      if (e.key === 'Escape') {
+        if (moreMenuOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          setMoreMenuOpen(false);
+          return;
+        }
+        if (slashMenuRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          setSlashMenu(null);
+          return;
+        }
+        if (isEditingLinkRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          setIsEditingLink(false);
+          if (!editorRef.current?.isActive('link')) setLinkBubble(null);
+          return;
+        }
+        if (search.isOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          search.closeSearch();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [mode, search]);
+  }, [mode, search, moreMenuOpen]);
 
   const tocItems = useMemo(() => extractTableOfContents(bodyValue), [bodyValue]);
 
@@ -940,6 +1031,7 @@ export function OrcaMarkdownEditor({
 
           {mode === 'source' && (
             <textarea
+              ref={sourceTextareaRef}
               className="orca-markdown-source-textarea"
               value={value}
               disabled={disabled}
@@ -1011,6 +1103,42 @@ export function MarkdownDocumentModal({
   const [content, setContent] = useState('');
 
   const dirty = content !== initialContent;
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+  const backdropDownRef = useRef(false);
+  const modalElRef = useRef<HTMLElement | null>(null);
+
+  const requestClose = useCallback(() => {
+    if (!dirtyRef.current) {
+      onClose();
+      return;
+    }
+    void confirmAction('放弃未保存的修改？', '文档有未保存的修改，确定关闭吗？', '放弃修改').then(confirmed => {
+      if (confirmed) onClose();
+    });
+  }, [onClose]);
+
+  useEffect(() => {
+    // 捕获阶段处理 Esc，防止穿透到底层 TaskDetail 抽屉。
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      if (document.querySelector('dialog.action-confirm[open]')) return;
+      const modal = modalElRef.current;
+      if (
+        modal &&
+        modal.querySelector(
+          '.rich-markdown-slash-menu, .rich-markdown-search, .rich-markdown-more-menu, .rich-markdown-link-input',
+        )
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      requestClose();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [requestClose]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1063,17 +1191,18 @@ export function MarkdownDocumentModal({
   return (
     <div
       className="orca-doc-modal-backdrop"
-      onClick={() => {
-        if (!dirty) {
-          onClose();
-          return;
+      onPointerDown={e => {
+        backdropDownRef.current = e.target === e.currentTarget;
+      }}
+      onClick={e => {
+        if (backdropDownRef.current && e.target === e.currentTarget) {
+          requestClose();
         }
-        void confirmAction('放弃未保存的修改？', '文档有未保存的修改，确定关闭吗？', '放弃修改').then(confirmed => {
-          if (confirmed) onClose();
-        });
+        backdropDownRef.current = false;
       }}
     >
       <section
+        ref={modalElRef}
         className="orca-doc-modal"
         role="dialog"
         aria-modal="true"
@@ -1131,15 +1260,7 @@ export function MarkdownDocumentModal({
               type="button"
               className="icon-button"
               aria-label="关闭编辑器"
-              onClick={() => {
-                if (!dirty) {
-                  onClose();
-                  return;
-                }
-                void confirmAction('放弃未保存的修改？', '文档有未保存的修改，确定关闭吗？', '放弃修改').then(confirmed => {
-                  if (confirmed) onClose();
-                });
-              }}
+              onClick={requestClose}
             >
               <X size={16} />
             </button>

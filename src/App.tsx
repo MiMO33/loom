@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowUpRight, Check, ChevronsUpDown, ExternalLink, FileText, Folder, FolderOpen, GitBranch, LoaderCircle, MessageSquare, Play, Plus, RefreshCw, Search, Settings as SettingsIcon, Terminal, Trash2, X } from 'lucide-react';
 import type { Board, Health, SettingsView, Task, TaskStatus } from '../shared/types';
 import { toolLabels } from '../shared/types';
-import { api, applyThemeAndZoom, chooseFolder, confirmAction, copyText, date, post, removeProject, removeTask, selectProject, setTaskArchived, shortPath } from './api';
+import { api, applyThemeAndZoom, chooseFolder, confirmAction, copyText, currentPageZoom, date, post, removeProject, removeTask, selectProject, setTaskArchived, shortPath } from './api';
 import { SessionRow, ToolMark } from './components';
 import { TaskEditor } from './editor';
 import { TaskDetail } from './details';
@@ -88,9 +88,56 @@ function MainApp() {
   const prevViewRef = useRef<'inbox' | 'board'>(view === 'board' ? 'board' : 'inbox');
   const projectsWrapRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
+  const editorDirtyRef = useRef(false);
+  const backdropDownRef = useRef(false);
   const selectedTask = board.tasks.find(task => task.id === (taskWindowId || selected));
   const overlayOpen = !taskWindowId && (creating || !!selectedTask);
   const activeProjectDir = board.lastProjectDir || board.projectDirs?.[0] || '';
+
+  const handleEditorDirtyChange = useCallback((dirty: boolean) => {
+    editorDirtyRef.current = dirty;
+  }, []);
+
+  const requestCloseOverlay = useCallback(
+    (afterClose?: () => void) => {
+      if (taskWindowId) {
+        if (!editorDirtyRef.current) {
+          window.close();
+          window.location.href = '/?view=board';
+          return;
+        }
+        void confirmAction(
+          '放弃未保存的修改？',
+          '当前表单有尚未保存的内容，关闭后将丢失。',
+          '放弃修改',
+        ).then(confirmed => {
+          if (!confirmed) return;
+          editorDirtyRef.current = false;
+          window.close();
+          window.location.href = '/?view=board';
+        });
+        return;
+      }
+      const doClose = () => {
+        editorDirtyRef.current = false;
+        setCreating(false);
+        setSelected(undefined);
+        afterClose?.();
+      };
+      if (!editorDirtyRef.current) {
+        doClose();
+        return;
+      }
+      void confirmAction(
+        '放弃未保存的修改？',
+        '当前表单有尚未保存的内容，关闭后将丢失。',
+        '放弃修改',
+      ).then(confirmed => {
+        if (confirmed) doClose();
+      });
+    },
+    [taskWindowId],
+  );
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -176,46 +223,91 @@ function MainApp() {
   }, []);
 
   useEffect(() => {
+    let poll: number | undefined;
+    let timer: number | undefined;
+
+    const startTimers = () => {
+      if (poll === undefined) {
+        poll = window.setInterval(() => {
+          if (!document.hidden) void refresh();
+        }, 1800);
+      }
+      if (timer === undefined) {
+        timer = window.setInterval(() => setNow(Date.now()), 1000);
+      }
+    };
+    const stopTimers = () => {
+      if (poll !== undefined) {
+        window.clearInterval(poll);
+        poll = undefined;
+      }
+      if (timer !== undefined) {
+        window.clearInterval(timer);
+        timer = undefined;
+      }
+    };
+
     void refresh();
     void refreshHealth(false);
     void refreshSettings();
-    const poll = setInterval(() => void refresh(), 1800);
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+    if (!document.hidden) startTimers();
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        stopTimers();
+      } else {
+        setNow(Date.now());
+        void refresh();
+        startTimers();
+      }
+    };
+    const onFocus = () => {
+      setNow(Date.now());
+      void refresh();
+    };
     const onDevReload = () => {
       void refresh();
       void refreshSettings();
     };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
     window.addEventListener('loom:dev-reload', onDevReload);
     return () => {
-      clearInterval(poll);
-      clearInterval(timer);
+      stopTimers();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
       window.removeEventListener('loom:dev-reload', onDevReload);
     };
   }, [refresh, refreshHealth, refreshSettings]);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(''), 4000); return () => clearTimeout(timer); }, [toast]);
   useEffect(() => {
     function key(event: KeyboardEvent) {
-      if (taskWindowId) return;
+      if (taskWindowId || event.isComposing) return;
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === ',') {
         event.preventDefault();
-        setCreating(false);
-        setSelected(undefined);
         setProjectsOpen(false);
         setContextMenu(undefined);
-        if (view === 'settings') {
-          switchView(prevViewRef.current);
+        const toggleSettings = () => {
+          if (view === 'settings') {
+            switchView(prevViewRef.current);
+          } else {
+            void refreshSettings();
+            switchView('settings');
+          }
+        };
+        if (creating || selected) {
+          requestCloseOverlay(toggleSettings);
         } else {
-          void refreshSettings();
-          switchView('settings');
+          toggleSettings();
         }
         return;
       }
       if (event.key === 'Escape') {
-        if (creating || selected || projectsOpen || contextMenu) {
-          setCreating(false);
-          setSelected(undefined);
+        if (projectsOpen || contextMenu) {
           setProjectsOpen(false);
           setContextMenu(undefined);
+        } else if (creating || selected) {
+          requestCloseOverlay();
         } else if (view === 'settings') {
           switchView(prevViewRef.current);
         }
@@ -225,7 +317,7 @@ function MainApp() {
     return () => {
       window.removeEventListener('keydown', key);
     };
-  }, [creating, selected, projectsOpen, contextMenu, view, taskWindowId, refreshSettings, switchView]);
+  }, [creating, selected, projectsOpen, contextMenu, view, taskWindowId, refreshSettings, switchView, requestCloseOverlay]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -278,15 +370,13 @@ function MainApp() {
     }
   }
 
-  function open(task: Task) { setCreating(false); setSelected(task.id); }
-  function close() {
-    if (taskWindowId) {
-      window.close();
-      window.location.href = '/?view=board';
-      return;
-    }
+  function open(task: Task) {
+    editorDirtyRef.current = false;
     setCreating(false);
-    setSelected(undefined);
+    setSelected(task.id);
+  }
+  function close() {
+    requestCloseOverlay();
   }
   function openTaskInNewTab(task: Task) {
     setContextMenu(undefined);
@@ -317,6 +407,7 @@ function MainApp() {
     } catch (error) {
       const msg = (error as Error).message;
       if (status === 'done' && task.status === 'waiting' && msg.includes('查看 diff')) {
+        setToast(msg);
         open(task);
       } else {
         setToast(msg);
@@ -329,10 +420,12 @@ function MainApp() {
   async function archiveDoneTask(task: Task) {
     setBusy(task.id);
     try {
-      if (task.archive.status !== 'done' && task.archive.status !== 'running') {
+      const nextArchived = !task.archived;
+      // 仅在执行「归档」且尚未生成归档笔记时触发异步归档；「取消归档」绝不反触发 /archive。
+      if (nextArchived && task.archive.status !== 'done' && task.archive.status !== 'running') {
         await post(`/tasks/${task.id}/archive`);
       }
-      await setTaskArchived(task.id, !task.archived);
+      await setTaskArchived(task.id, nextArchived);
       await refresh();
     } catch (error) {
       setToast((error as Error).message);
@@ -341,35 +434,62 @@ function MainApp() {
     }
   }
 
-  async function clearDoneTasks(tasksToClear: Task[]) {
+  async function clearDoneTasks(tasksToClear: Task[], hiddenArchivedCount: number) {
     if (!tasksToClear.length) return;
+    const runningTasks = tasksToClear.filter(t => t.archive.status === 'running');
+    const removable = tasksToClear.filter(t => t.archive.status !== 'running');
+    if (!removable.length) {
+      setToast(`跳过 ${runningTasks.length} 个正在归档的任务，请等待归档完成后再清除`);
+      return;
+    }
+
+    const unarchivedCount = removable.filter(t => t.archive.status !== 'done').length;
+    const scopeNotes: string[] = [];
+    if (query.trim()) scopeNotes.push('仅包含当前搜索匹配项');
+    if (!showArchived && hiddenArchivedCount > 0) scopeNotes.push(`已隐藏的 ${hiddenArchivedCount} 个归档任务不受影响`);
+
+    const parts: string[] = [];
+    if (unarchivedCount > 0) {
+      parts.push(
+        `其中 ${unarchivedCount} 个任务尚未完成笔记归档，清除将直接永久删除（不会等待归档；如需保留笔记，请先在任务详情页完成归档）。`,
+      );
+    } else {
+      parts.push(`这 ${removable.length} 个任务均已完成笔记归档，清除后将移除看板记录、运行日志与本地副本，且不可恢复。`);
+    }
+    if (runningTasks.length > 0) {
+      parts.push(`另有 ${runningTasks.length} 个正在归档的任务将自动跳过。`);
+    }
+    if (scopeNotes.length > 0) {
+      parts.push(`当前筛选范围：${scopeNotes.join('，')}。`);
+    }
+
     const confirmed = await confirmAction(
-      `清除已完成区的 ${tasksToClear.length} 个任务？`,
-      '未归档的任务会先尝试归档到笔记库；清除后任务记录、运行日志与本地副本将被移除，且不可恢复。',
-      '全部清除',
+      `清除已完成区的 ${removable.length} 个任务？`,
+      parts.join(' '),
+      '确认清除',
     );
     if (!confirmed) return;
 
     setBusy('clear-done');
     const failed: string[] = [];
-    for (const task of tasksToClear) {
+    for (const task of removable) {
       try {
-        if (!task.archived && task.archive.status !== 'done' && task.archive.status !== 'running') {
-          try {
-            await post(`/tasks/${task.id}/archive`);
-          } catch {
-            // 归档失败不阻塞清除
-          }
-        }
         await removeTask(task.id);
       } catch {
         failed.push(task.title);
       }
     }
-    setSelected(current => (current && tasksToClear.some(task => task.id === current) ? undefined : current));
+    setSelected(current => (current && removable.some(task => task.id === current) ? undefined : current));
     await refresh();
     setBusy(undefined);
-    setToast(failed.length ? `已清除 ${tasksToClear.length - failed.length} 个任务，${failed.length} 个失败：${failed.join('、')}` : `已清除 ${tasksToClear.length} 个已完成任务`);
+
+    const clearedCount = removable.length - failed.length;
+    const skippedNote = runningTasks.length > 0 ? `，跳过 ${runningTasks.length} 个正在归档的任务` : '';
+    setToast(
+      failed.length
+        ? `已清除 ${clearedCount} 个任务${skippedNote}，${failed.length} 个失败：${failed.join('、')}`
+        : `已清除 ${clearedCount} 个已完成任务${skippedNote}`,
+    );
   }
 
   async function deleteTask(task: Task) {
@@ -423,6 +543,7 @@ function MainApp() {
             projectDirs={board.projectDirs}
             refresh={refresh}
             notify={setToast}
+            onDirtyChange={handleEditorDirtyChange}
             close={close}
           />
         ) : (
@@ -642,7 +763,7 @@ function MainApp() {
                   disabled={!!busy}
                   title={`清除已完成区的 ${tasks.length} 个任务`}
                   aria-label={`清除已完成区的 ${tasks.length} 个任务`}
-                  onClick={() => void clearDoneTasks(tasks)}
+                  onClick={() => void clearDoneTasks(tasks, archivedCount)}
                 >
                   {busy === 'clear-done' ? <LoaderCircle size={11.5} className="spin" /> : <Trash2 size={11.5} />}
                   <span>清除</span>
@@ -659,7 +780,7 @@ function MainApp() {
           const mailTag = task.status === 'waiting' ? getMailBadge(task, latestMsg?.mail) : undefined;
           const descPreview = cleanPreview(task.description);
           const replyPreview = cleanPreview(latestReply);
-          return <article className={`task-card stage-${task.status} ${dragging === task.id ? 'dragging' : ''} ${selected === task.id ? 'selected' : ''} ${task.archived ? 'is-archived' : ''}`} key={task.id} draggable={!busy && task.status !== 'done'} tabIndex={0} role="button" aria-label={`查看任务：${task.title}`} onClick={event => { if (event.ctrlKey || event.button !== 0) return; open(task); }} onContextMenu={event => { event.preventDefault(); event.stopPropagation(); const x = Math.min(event.clientX, window.innerWidth - 180); const y = Math.min(event.clientY, window.innerHeight - 96); setContextMenu({ task, x, y }); }} onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); open(task); } }} onDragStart={event => { setContextMenu(undefined); setDragging(task.id); event.dataTransfer.setData('text/plain', task.id); event.dataTransfer.effectAllowed = 'move'; }} onDragEnd={() => { setDragging(undefined); setOver(undefined); }}>
+          return <article className={`task-card stage-${task.status} ${dragging === task.id ? 'dragging' : ''} ${selected === task.id ? 'selected' : ''} ${task.archived ? 'is-archived' : ''}`} key={task.id} draggable={!busy && task.status !== 'done'} tabIndex={0} role="button" aria-label={`查看任务：${task.title}`} onClick={event => { if (event.ctrlKey || event.button !== 0) return; open(task); }} onContextMenu={event => { event.preventDefault(); event.stopPropagation(); const zoom = currentPageZoom(); const x = Math.max(8, Math.min(event.clientX / zoom, window.innerWidth / zoom - 180)); const y = Math.max(8, Math.min(event.clientY / zoom, window.innerHeight / zoom - 96)); setContextMenu({ task, x, y }); }} onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); open(task); } }} onDragStart={event => { setContextMenu(undefined); setDragging(task.id); event.dataTransfer.setData('text/plain', task.id); event.dataTransfer.effectAllowed = 'move'; }} onDragEnd={() => { setDragging(undefined); setOver(undefined); }}>
             <div className="card-topline">
               <span className="task-number">#{task.id.slice(0, 6)}</span>
               {task.status === 'done' ? (
@@ -842,7 +963,18 @@ function MainApp() {
     })}</main>
     )}
     {overlayOpen && (
-      <div className="new-task-backdrop" onClick={close}>
+      <div
+        className="new-task-backdrop"
+        onPointerDown={event => {
+          backdropDownRef.current = event.target === event.currentTarget;
+        }}
+        onClick={event => {
+          if (backdropDownRef.current && event.target === event.currentTarget) {
+            requestCloseOverlay();
+          }
+          backdropDownRef.current = false;
+        }}
+      >
         <section
           className="new-task-modal"
           ref={modalRef}
@@ -876,7 +1008,9 @@ function MainApp() {
                   defaultProjectDir={activeProjectDir}
                   projectDirs={board.projectDirs}
                   onProjectsChange={() => void refresh()}
+                  onDirtyChange={handleEditorDirtyChange}
                   onSaved={task => {
+                    editorDirtyRef.current = false;
                     setBoard(current => ({
                       ...current,
                       tasks: current.tasks.some(item => item.id === task.id)
@@ -884,7 +1018,8 @@ function MainApp() {
                         : [task, ...current.tasks],
                     }));
                     void refresh();
-                    close();
+                    setCreating(false);
+                    setSelected(undefined);
                   }}
                 />
               </div>
@@ -900,6 +1035,7 @@ function MainApp() {
                 projectDirs={board.projectDirs}
                 refresh={refresh}
                 notify={setToast}
+                onDirtyChange={handleEditorDirtyChange}
                 close={close}
               />
             )

@@ -59,6 +59,26 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+func writeJSONBytes(w http.ResponseWriter, status int, b []byte) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
+}
+
+func snapshotTask(manager *Manager, task *Task) *Task {
+	manager.Lock()
+	cp := cloneTask(task)
+	manager.Unlock()
+	return cp
+}
+
+func snapshotSession(manager *Manager, session *Session) *Session {
+	manager.Lock()
+	cp := cloneSession(session)
+	manager.Unlock()
+	return cp
+}
+
 func writeErr(w http.ResponseWriter, err error) {
 	if err == nil {
 		return
@@ -113,9 +133,14 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 			ProjectDirs:    manager.Store.Data.ProjectDirs,
 			Settings:       manager.Store.Data.Settings.Normalized(),
 		}
-		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, board)
+		b, err := json.Marshal(board)
 		manager.Unlock()
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSONBytes(w, http.StatusOK, b)
 	})
 
 	mux.HandleFunc("POST /api/projects", func(w http.ResponseWriter, r *http.Request) {
@@ -145,7 +170,7 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 		manager.Store.Save()
 		res := map[string]any{
 			"lastProjectDir": manager.Store.Data.LastProjectDir,
-			"projectDirs":    manager.Store.Data.ProjectDirs,
+			"projectDirs":    slices.Clone(manager.Store.Data.ProjectDirs),
 		}
 		manager.Unlock()
 		writeJSON(w, http.StatusOK, res)
@@ -163,7 +188,7 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 		manager.Store.RemoveProjectDir(in.Path)
 		res := map[string]any{
 			"lastProjectDir": manager.Store.Data.LastProjectDir,
-			"projectDirs":    manager.Store.Data.ProjectDirs,
+			"projectDirs":    slices.Clone(manager.Store.Data.ProjectDirs),
 		}
 		manager.Unlock()
 		writeJSON(w, http.StatusOK, res)
@@ -456,12 +481,16 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 			writeErr(w, err)
 			return
 		}
-		writeJSON(w, http.StatusCreated, task)
+		writeJSON(w, http.StatusCreated, snapshotTask(manager, task))
 	})
 
 	mux.HandleFunc("PATCH /api/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
 		manager.Lock()
 		task, err := manager.Store.Task(r.PathValue("id"))
+		var existingDesc string
+		if err == nil {
+			existingDesc = task.Description
+		}
 		manager.Unlock()
 		if err != nil {
 			writeErr(w, err)
@@ -491,7 +520,7 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 
 			// 标题留空时从本次提交的正文 (未提交则用已有正文) 生成.
 			if s == "" {
-				description := task.Description
+				description := existingDesc
 				if patch.Description != nil {
 					description = *patch.Description
 				}
@@ -558,7 +587,7 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 			writeErr(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, updated)
+		writeJSON(w, http.StatusOK, snapshotTask(manager, updated))
 	})
 
 	mux.HandleFunc("DELETE /api/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -652,26 +681,52 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 
 	mux.HandleFunc("DELETE /api/tasks/{id}/files/{fileId}", func(w http.ResponseWriter, r *http.Request) {
 		manager.Lock()
-		defer manager.Unlock()
 		task, err := manager.Store.Task(r.PathValue("id"))
 		if err != nil {
+			manager.Unlock()
 			writeErr(w, err)
 			return
 		}
 		if task.Status != StatusTodo && task.Status != StatusWaiting {
+			manager.Unlock()
 			writeErr(w, Fail("请在任务停止后移除输入文件。", http.StatusConflict))
 			return
 		}
 		fid := r.PathValue("fileId")
 		filtered := make([]TaskFile, 0, len(task.Input))
+		var removedPaths []string
 		for _, f := range task.Input {
-			if f.ID != fid {
-				filtered = append(filtered, f)
+			if f.ID == fid {
+				if f.Path != "" {
+					removedPaths = append(removedPaths, f.Path)
+				}
+				continue
 			}
+			filtered = append(filtered, f)
 		}
 		task.Input = filtered
+		inputDir := filepath.Join(manager.Store.Root, "tasks", task.ID, "input")
 		manager.Store.Touch(task)
-		writeJSON(w, http.StatusOK, task)
+		snap := cloneTask(task)
+		manager.Unlock()
+
+		// 仅物理删除位于该任务 input 目录内的文件，避免误删项目工作区文件。
+		if resolvedDir, err := filepath.EvalSymlinks(inputDir); err == nil {
+			for _, p := range removedPaths {
+				if resolvedFile, err := filepath.EvalSymlinks(p); err == nil && inside(resolvedDir, resolvedFile) {
+					_ = os.Remove(resolvedFile)
+				}
+			}
+		} else {
+			absDir, _ := filepath.Abs(inputDir)
+			for _, p := range removedPaths {
+				if absFile, err := filepath.Abs(p); err == nil && absDir != "" && inside(absDir, absFile) {
+					_ = os.Remove(absFile)
+				}
+			}
+		}
+
+		writeJSON(w, http.StatusOK, snap)
 	})
 
 	mux.HandleFunc("GET /api/tasks/{id}/files/{fileId}", func(w http.ResponseWriter, r *http.Request) {
@@ -734,7 +789,7 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 			writeErr(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, task)
+		writeJSON(w, http.StatusOK, snapshotTask(manager, task))
 	})
 
 	mux.HandleFunc("POST /api/tasks/{id}/run", func(w http.ResponseWriter, r *http.Request) {
@@ -786,17 +841,10 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 			writeErr(w, err)
 			return
 		}
-		writeJSON(w, http.StatusCreated, session)
+		writeJSON(w, http.StatusCreated, snapshotSession(manager, session))
 	})
 
 	mux.HandleFunc("POST /api/tasks/{id}/move", func(w http.ResponseWriter, r *http.Request) {
-		manager.Lock()
-		task, err := manager.Store.Task(r.PathValue("id"))
-		manager.Unlock()
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
 		var in struct {
 			Status TaskStatus `json:"status"`
 		}
@@ -804,24 +852,40 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 			writeErr(w, err)
 			return
 		}
-		if in.Status == task.Status {
-			writeJSON(w, http.StatusOK, task)
+		manager.Lock()
+		task, err := manager.Store.Task(r.PathValue("id"))
+		if err != nil {
+			manager.Unlock()
+			writeErr(w, err)
 			return
 		}
+		curStatus := task.Status
+		curTitle := task.Title
+		curID := task.ID
+		var lastWork *Session
+		var lastWorkNativeID string
+		for _, s := range task.Sessions {
+			if s.Kind == "work" {
+				lastWork = s
+				lastWorkNativeID = s.NativeID
+			}
+		}
+		if in.Status == curStatus {
+			snap := cloneTask(task)
+			manager.Unlock()
+			writeJSON(w, http.StatusOK, snap)
+			return
+		}
+		manager.Unlock()
+
 		switch {
-		case in.Status == StatusDoing && task.Status == StatusTodo:
+		case in.Status == StatusDoing && curStatus == StatusTodo:
 			if _, err := manager.Launch(task, "", "", ""); err != nil {
 				writeErr(w, err)
 				return
 			}
-		case in.Status == StatusDoing && task.Status == StatusWaiting:
-			var lastWork *Session
-			for _, s := range task.Sessions {
-				if s.Kind == "work" {
-					lastWork = s
-				}
-			}
-			if lastWork != nil && lastWork.NativeID != "" {
+		case in.Status == StatusDoing && curStatus == StatusWaiting:
+			if lastWork != nil && lastWorkNativeID != "" {
 				if _, err := manager.Chat(task, lastWork, "继续本任务，请根据此前结果说明下一步，等待用户补充要求。", ""); err != nil {
 					writeErr(w, err)
 					return
@@ -832,8 +896,13 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 					return
 				}
 			}
-		case in.Status == StatusDone && task.Status == StatusWaiting:
-			msg := fmt.Sprintf("feat: task %s\n\n- 完成任务 %s 的改动。", task.Title, task.ID)
+		case in.Status == StatusDone && curStatus == StatusWaiting:
+			// 保护未提交工作区改动：存在未提交文件时拦截快捷完成，引导至任务详情审查 diff。
+			if info, revErr := manager.GitReview(task); revErr == nil && info.Available && len(info.Files) > 0 {
+				writeErr(w, Fail("存在未提交改动，请先在任务详情中查看 diff 并确认完成", http.StatusBadRequest))
+				return
+			}
+			msg := fmt.Sprintf("feat: task %s\n\n- 完成任务 %s 的改动。", curTitle, curID)
 			if err := manager.Finish(task, false, "none", msg, ""); err != nil {
 				writeErr(w, err)
 				return
@@ -845,7 +914,7 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 			writeErr(w, Fail("当前 session 状态不允许移动到此列。", http.StatusConflict))
 			return
 		}
-		writeJSON(w, http.StatusOK, task)
+		writeJSON(w, http.StatusOK, snapshotTask(manager, task))
 	})
 
 	findSession := func(task *Task, sid string) (*Session, error) {
@@ -913,7 +982,7 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 			writeErr(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, updated)
+		writeJSON(w, http.StatusOK, snapshotSession(manager, updated))
 	})
 
 	mux.HandleFunc("POST /api/tasks/{id}/sessions/{sid}/attach", func(w http.ResponseWriter, r *http.Request) {
@@ -967,7 +1036,7 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 			writeErr(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, task)
+		writeJSON(w, http.StatusOK, snapshotTask(manager, task))
 	})
 
 	mux.HandleFunc("GET /api/tasks/{id}/review", func(w http.ResponseWriter, r *http.Request) {
@@ -989,15 +1058,20 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/complete", func(w http.ResponseWriter, r *http.Request) {
 		manager.Lock()
 		task, err := manager.Store.Task(r.PathValue("id"))
+		var taskTitle string
+		if err == nil {
+			taskTitle = task.Title
+		}
 		manager.Unlock()
 		if err != nil {
 			writeErr(w, err)
 			return
 		}
 		in := struct {
-			Token   string `json:"token"`
-			Action  string `json:"action"`
-			Message string `json:"message"`
+			Token    string `json:"token"`
+			Action   string `json:"action"`
+			Message  string `json:"message"`
+			CheckGit bool   `json:"checkGit"`
 		}{Action: "commit"}
 		if err := decodeBody(r, &in); err != nil {
 			writeErr(w, err)
@@ -1005,12 +1079,21 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 		}
 		in.Message = strings.TrimSpace(in.Message)
 		if in.Action == "none" {
+			if in.CheckGit {
+				if info, revErr := manager.GitReview(task); revErr == nil && info.Available && len(info.Files) > 0 {
+					writeErr(w, Fail("存在未提交改动，请先在任务详情中查看 diff 并确认完成", http.StatusBadRequest))
+					return
+				}
+			}
 			if err := manager.Finish(task, false, "none", in.Message, in.Token); err != nil {
 				writeErr(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, task)
+			writeJSON(w, http.StatusOK, snapshotTask(manager, task))
 			return
+		}
+		if in.Action == "pr" && in.Message == "" {
+			in.Message = "feat: task " + taskTitle
 		}
 		if in.Token == "" || in.Message == "" || (in.Action != "commit" && in.Action != "pr") {
 			writeErr(w, Fail("提交参数无效", http.StatusBadRequest))
@@ -1020,7 +1103,7 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 			writeErr(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, task)
+		writeJSON(w, http.StatusOK, snapshotTask(manager, task))
 	})
 
 	mux.HandleFunc("POST /api/tasks/{id}/archive", func(w http.ResponseWriter, r *http.Request) {
@@ -1035,32 +1118,40 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 			writeErr(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, task)
+		writeJSON(w, http.StatusOK, snapshotTask(manager, task))
 	})
 
 	mux.HandleFunc("GET /api/tasks/{id}/archive", func(w http.ResponseWriter, r *http.Request) {
 		manager.Lock()
 		task, err := manager.Store.Task(r.PathValue("id"))
+		var archivePath string
+		if err == nil {
+			archivePath = task.Archive.Path
+		}
 		manager.Unlock()
 		if err != nil {
 			writeErr(w, err)
 			return
 		}
-		if task.Archive.Path == "" {
+		if archivePath == "" {
 			writeErr(w, Fail("归档文件尚未生成。", http.StatusNotFound))
 			return
 		}
-		if _, err := os.Stat(task.Archive.Path); err != nil {
+		if _, err := os.Stat(archivePath); err != nil {
 			writeErr(w, Fail("归档文件尚未生成。", http.StatusNotFound))
 			return
 		}
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(task.Archive.Path)))
-		http.ServeFile(w, r, task.Archive.Path)
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(archivePath)))
+		http.ServeFile(w, r, archivePath)
 	})
 
 	mux.HandleFunc("POST /api/tasks/{id}/open", func(w http.ResponseWriter, r *http.Request) {
 		manager.Lock()
 		task, err := manager.Store.Task(r.PathValue("id"))
+		var archivePath string
+		if err == nil {
+			archivePath = task.Archive.Path
+		}
 		manager.Unlock()
 		if err != nil {
 			writeErr(w, err)
@@ -1076,7 +1167,7 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 		}
 		var target string
 		if in.Archive {
-			target = task.Archive.Path
+			target = archivePath
 		} else if in.FileID != "" {
 			f, err := manager.File(task, in.FileID)
 			if err != nil {
@@ -1102,10 +1193,13 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 
 	resolveTaskMarkdownFile := func(task *Task, fileID string, isArchive bool) (string, string, error) {
 		if isArchive {
-			if task.Archive.Path == "" {
+			manager.Lock()
+			archivePath := task.Archive.Path
+			manager.Unlock()
+			if archivePath == "" {
 				return "", "", Fail("归档文件尚未生成。", http.StatusNotFound)
 			}
-			abs, err := filepath.EvalSymlinks(task.Archive.Path)
+			abs, err := filepath.EvalSymlinks(archivePath)
 			if err != nil {
 				return "", "", Fail("归档文件不存在。", http.StatusNotFound)
 			}

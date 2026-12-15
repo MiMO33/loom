@@ -3,6 +3,7 @@ package kanban
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/xml"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -260,8 +262,8 @@ func TestValidationAndPersistence(t *testing.T) {
 		t.Fatalf("unexpected restored task: %+v, err=%v", rt, err)
 	}
 	_, defTask := e.request("POST", "/tasks", map[string]any{"title": "默认归档任务"})
-	if defTask["archivePath"] != "/tmp" {
-		t.Fatalf("expected /tmp, got %v", defTask["archivePath"])
+	if defTask["archivePath"] != DefaultArchivePath {
+		t.Fatalf("expected %s, got %v", DefaultArchivePath, defTask["archivePath"])
 	}
 	defID := defTask["id"].(string)
 	if st, _ := e.request("DELETE", "/tasks/"+defID, nil); st != 200 {
@@ -837,6 +839,164 @@ func TestOpenURLValidation(t *testing.T) {
 		t.Fatalf("expected 200 for valid http url, got status=%d opened=%q", st, mock.openedURL)
 	}
 }
+
+func TestSameExecutableAndLoginPlist(t *testing.T) {
+	root := t.TempDir()
+	repoA := filepath.Join(root, "repo-a")
+	repoB := filepath.Join(root, "repo-b")
+	cliA := filepath.Join(repoA, "loom")
+	appA := filepath.Join(repoA, "loom.app", "Contents", "MacOS", "loom")
+	cliB := filepath.Join(repoB, "loom")
+	for _, p := range []string{cliA, appA, cliB} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sym := filepath.Join(root, "loom-link")
+	if err := os.Symlink(cliA, sym); err != nil {
+		t.Fatal(err)
+	}
+
+	if !sameExecutable(cliA, appA) {
+		t.Fatalf("expected sameExecutable(cliA, appA) to be true")
+	}
+	if !sameExecutable(sym, appA) {
+		t.Fatalf("expected sameExecutable(sym, appA) to be true")
+	}
+	if sameExecutable(cliA, cliB) {
+		t.Fatalf("expected sameExecutable(cliA, cliB) to be false")
+	}
+
+	plist := buildLoginPlist(
+		`/Users/me/A & B <dev>/loom.app/Contents/MacOS/loom`,
+		`/Users/me/A & B <dev>`,
+		`/Users/me/A & B <dev>/.local/share/loom`,
+	)
+	if strings.Contains(plist, "<key>KeepAlive</key><true/>") {
+		t.Fatalf("plist should not have unconditional KeepAlive true:\n%s", plist)
+	}
+	if !strings.Contains(plist, "<key>SuccessfulExit</key><false/>") {
+		t.Fatalf("plist missing SuccessfulExit false:\n%s", plist)
+	}
+	var parsed any
+	if err := xml.Unmarshal([]byte(plist), &parsed); err != nil {
+		t.Fatalf("invalid plist XML: %v\n%s", err, plist)
+	}
+}
+
+func TestDeleteTaskFileRemovesDiskFile(t *testing.T) {
+	e := setupTest(t, false)
+	task := e.createTask(DraftInput{Title: "删除输入附件测试"})
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, _ := mw.CreateFormFile("files", "diagram.png")
+	_, _ = fw.Write([]byte("png-data"))
+	_ = mw.Close()
+
+	req, _ := http.NewRequest("POST", e.srv.URL+"/api/tasks/"+task.ID+"/files", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("X-Loom", "1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 201 {
+		t.Fatalf("upload failed: status=%v err=%v", resp.StatusCode, err)
+	}
+	var uploaded []TaskFile
+	_ = json.NewDecoder(resp.Body).Decode(&uploaded)
+	_ = resp.Body.Close()
+	if len(uploaded) != 1 {
+		t.Fatalf("expected 1 uploaded file, got %d", len(uploaded))
+	}
+	if _, err := os.Stat(uploaded[0].Path); err != nil {
+		t.Fatalf("expected uploaded file to exist on disk: %v", err)
+	}
+
+	st, res := e.request("DELETE", "/tasks/"+task.ID+"/files/"+uploaded[0].ID, nil)
+	if st != 200 {
+		t.Fatalf("expected 200 deleting file, got %d: %v", st, res)
+	}
+	if _, err := os.Stat(uploaded[0].Path); !os.IsNotExist(err) {
+		t.Fatalf("expected uploaded file to be removed from disk, stat err=%v", err)
+	}
+}
+
+func TestGitReviewCommittedAndMoveBlockedOnDirty(t *testing.T) {
+	e := setupTest(t, true)
+
+	// 1. Agent 自提交后 Review 返回 CommittedHash / CommittedFiles / CommittedDiff。
+	selfCommitTask := e.createTask(DraftInput{Title: "自提交审查 [write]"})
+	if _, err := e.manager.Launch(selfCommitTask, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	e.waitTask(selfCommitTask, StatusWaiting)
+
+	rev, err := e.manager.GitReview(selfCommitTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rev.Available || rev.CommittedHash == "" || len(rev.CommittedFiles) == 0 || !strings.Contains(rev.CommittedDiff, "result.md") {
+		t.Fatalf("expected committed review metadata, got %+v", rev)
+	}
+
+	// 2. 存在未提交工作区改动时，move 到 done 与 complete(checkGit=true) 均拦截。
+	dirtyTask := e.createTask(DraftInput{Title: "未提交改动保护 [write] [no-commit]"})
+	if _, err := e.manager.Launch(dirtyTask, "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	e.waitTask(dirtyTask, StatusWaiting)
+	_ = os.WriteFile(filepath.Join(e.project, "dirty-uncommitted.txt"), []byte("pending\n"), 0o644)
+
+	st, res := e.request("POST", "/tasks/"+dirtyTask.ID+"/move", map[string]any{"status": "done"})
+	if st != 400 || !strings.Contains(res["error"].(string), "查看 diff") {
+		t.Fatalf("expected 400 blocking move with dirty files, got %d %v", st, res)
+	}
+
+	st, res = e.request("POST", "/tasks/"+dirtyTask.ID+"/complete", map[string]any{
+		"action":   "none",
+		"checkGit": true,
+		"message":  "feat: quick complete",
+	})
+	if st != 400 || !strings.Contains(res["error"].(string), "查看 diff") {
+		t.Fatalf("expected 400 blocking complete(checkGit=true) with dirty files, got %d %v", st, res)
+	}
+}
+
+func TestConcurrentTickPatchAndBoardRace(t *testing.T) {
+	e := setupTest(t, true)
+	task := e.createTask(DraftInput{Title: "并发竞态测试"})
+
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			for range 12 {
+				_ = e.manager.Tick()
+			}
+		}()
+		go func(idx int) {
+			defer wg.Done()
+			for range 12 {
+				_, _ = e.request("PATCH", "/tasks/"+task.ID, map[string]any{
+					"title":       "并发更新标题",
+					"description": "并发更新正文",
+				})
+			}
+		}(i)
+		go func() {
+			defer wg.Done()
+			for range 12 {
+				_, _ = e.request("GET", "/board", nil)
+				_, _ = e.request("GET", "/tasks/"+task.ID+"/review", nil)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
 
 
 

@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
+  ArrowDown,
   ArrowUpRight,
   Check,
   Clipboard,
@@ -58,7 +59,100 @@ interface Props {
   projectDirs?: string[];
   refresh: () => Promise<void>;
   notify: (message: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
   close: () => void;
+}
+
+function extractReadableContent(content: unknown): string[] {
+  if (typeof content === 'string') {
+    const trimmed = content.trim();
+    return trimmed ? [trimmed] : [];
+  }
+  if (!Array.isArray(content)) return [];
+  const out: string[] = [];
+  for (const item of content) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    if (obj.type === 'text' && typeof obj.text === 'string' && obj.text.trim()) {
+      out.push(obj.text.trim());
+    } else if (obj.type === 'tool_use' && typeof obj.name === 'string') {
+      const input = obj.input && typeof obj.input === 'object' ? (obj.input as Record<string, unknown>) : undefined;
+      const summary =
+        (typeof input?.command === 'string' && input.command) ||
+        (typeof input?.file_path === 'string' && input.file_path) ||
+        (typeof input?.path === 'string' && input.path) ||
+        (typeof input?.pattern === 'string' && input.pattern) ||
+        '';
+      out.push(summary ? `[工具] ${obj.name}: ${summary}` : `[工具] ${obj.name}`);
+    }
+  }
+  return out;
+}
+
+// 将 Claude / Codex / Pi 的 JSONL 日志提炼为简洁可读文本行，非 JSON 行原样保留。
+function formatReadableLogs(raw: string): string {
+  if (!raw) return '';
+  const lines = raw.split('\n');
+  const out: string[] = [];
+  let parsedJsonCount = 0;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      if (out.length > 0 && out[out.length - 1] !== '') out.push('');
+      continue;
+    }
+    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) {
+      out.push(line);
+      continue;
+    }
+    try {
+      const obj = JSON.parse(trimmed) as Record<string, unknown>;
+      parsedJsonCount++;
+      const typ = typeof obj.type === 'string' ? obj.type : '';
+      if (typ === 'assistant') {
+        const msg = obj.message as Record<string, unknown> | undefined;
+        out.push(...extractReadableContent(msg?.content));
+      } else if (typ === 'result') {
+        const isErr = Boolean(obj.is_error);
+        const text = typeof obj.result === 'string' ? obj.result.trim() : '';
+        if (text) out.push(isErr ? `[错误] ${text}` : text);
+        else if (isErr) out.push('[错误] Agent 报告执行失败');
+      } else if (typ === 'item.completed') {
+        const item = obj.item as Record<string, unknown> | undefined;
+        if (item?.type === 'agent_message' && typeof item.text === 'string' && item.text.trim()) {
+          out.push(item.text.trim());
+        } else if (item?.type === 'command_execution' && typeof item.command === 'string') {
+          out.push(`[命令] ${item.command}`);
+        } else if (item?.type === 'reasoning' && typeof item.text === 'string' && item.text.trim()) {
+          out.push(`[思考] ${item.text.trim()}`);
+        }
+      } else if (typ === 'message' || typ === 'message_end') {
+        const msg = (obj.message as Record<string, unknown> | undefined) || obj;
+        if (msg.role === 'assistant') {
+          out.push(...extractReadableContent(msg.content));
+        }
+      } else if (typ === 'text') {
+        const part = obj.part as Record<string, unknown> | undefined;
+        if (typeof part?.text === 'string' && part.text.trim()) out.push(part.text.trim());
+      } else if (typ === 'error' || typ === 'turn.failed') {
+        const errMsg =
+          (typeof obj.message === 'string' && obj.message) ||
+          (typeof (obj.error as Record<string, unknown> | undefined)?.message === 'string' &&
+            String((obj.error as Record<string, unknown>).message)) ||
+          trimmed;
+        out.push(`[错误] ${errMsg}`);
+      } else if (typ === 'thread.started' || typ === 'session') {
+        out.push('[会话已启动]');
+      }
+    } catch {
+      out.push(line);
+    }
+  }
+
+  const joined = out.join('\n').trim();
+  if (!joined && parsedJsonCount > 0) return raw;
+  return joined || raw;
 }
 
 export function TaskDetail({
@@ -69,6 +163,7 @@ export function TaskDetail({
   projectDirs,
   refresh,
   notify,
+  onDirtyChange,
   close,
 }: Props) {
   const [editing, setEditing] = useState(false);
@@ -83,13 +178,34 @@ export function TaskDetail({
   const [selectedOptionKey, setSelectedOptionKey] = useState<string | null>(null);
   const [logs, setLogs] = useState('');
   const [logError, setLogError] = useState('');
+  const [logReadable, setLogReadable] = useState(true);
+  const [autoFollow, setAutoFollow] = useState(true);
   const [review, setReview] = useState<GitReview>();
   const [reviewError, setReviewError] = useState('');
   const [reviewLoading, setReviewLoading] = useState(false);
   const [commitMessage, setCommitMessage] = useState(
     `feat: task ${task.title}\n\n- 完成任务 ${task.id} 的改动。`,
   );
+  const commitMessageEditedRef = useRef(false);
+  const logPreRef = useRef<HTMLPreElement>(null);
   const [docModal, setDocModal] = useState<MarkdownDocumentTarget | null>(null);
+
+  useEffect(() => {
+    if (!editing) {
+      onDirtyChange?.(false);
+    }
+  }, [editing, onDirtyChange]);
+
+  useEffect(() => {
+    commitMessageEditedRef.current = false;
+  }, [task.id]);
+
+  // 用户未手动编辑过 Commit 信息时，随任务标题编辑保持同步。
+  useEffect(() => {
+    if (!commitMessageEditedRef.current) {
+      setCommitMessage(`feat: task ${task.title}\n\n- 完成任务 ${task.id} 的改动。`);
+    }
+  }, [task.id, task.title]);
 
   const session =
     workSessions.find(s => s.id === activeSession) || workSessions.at(-1);
@@ -139,11 +255,16 @@ export function TaskDetail({
     }
   }, [task.status, task.id, task.git?.hash]);
 
+  // 仅在切换任务或切换 Session 时重置日志，避免状态变更触发闪白。
+  useEffect(() => {
+    setLogs('');
+    setLogError('');
+    setAutoFollow(true);
+  }, [task.id, session?.id]);
+
   useEffect(() => {
     if (!session) return;
     let cancelled = false;
-    setLogs('');
-    setLogError('');
 
     async function load() {
       try {
@@ -151,10 +272,11 @@ export function TaskDetail({
           `/tasks/${task.id}/sessions/${session!.id}/log`,
         );
         if (!cancelled) {
-          setLogs(
+          const nextText =
             (result.truncated ? '（显示最近 160 KB 日志）\n\n' : '') +
-              stripAnsi(result.text),
-          );
+            stripAnsi(result.text);
+          // 日志文本未变化时不触发 state 更新，避免破坏用户拖选的文本选区。
+          setLogs(prev => (prev === nextText ? prev : nextText));
           setLogError('');
         }
       } catch (err) {
@@ -175,6 +297,34 @@ export function TaskDetail({
       if (interval) clearInterval(interval);
     };
   }, [task.status, task.id, session?.id, session?.status]);
+
+  const displayedLogs = useMemo(
+    () => (logReadable ? formatReadableLogs(logs) : logs),
+    [logs, logReadable],
+  );
+
+  useEffect(() => {
+    if (!autoFollow) return;
+    const el = logPreRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [displayedLogs, autoFollow]);
+
+  function handleLogScroll() {
+    const el = logPreRef.current;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+    setAutoFollow(prev => (prev === nearBottom ? prev : nearBottom));
+  }
+
+  function scrollLogToBottom() {
+    setAutoFollow(true);
+    const el = logPreRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }
 
   async function attach(selected: Session) {
     await perform(async () => {
@@ -205,7 +355,13 @@ export function TaskDetail({
   }
 
   async function changeTaskProjectDir() {
-    const dir = await chooseFolder('选择项目目录').catch(() => undefined);
+    let dir: string | undefined;
+    try {
+      dir = await chooseFolder('选择项目目录');
+    } catch (err) {
+      setError((err as Error).message);
+      return;
+    }
     if (!dir) return;
     await perform(async () => {
       await selectProject(dir);
@@ -242,8 +398,62 @@ export function TaskDetail({
   const hasPendingGitChanges = Boolean(
     review?.available && review.files.length > 0,
   );
+  const hasCommittedReview = Boolean(
+    review?.available && review.committedHash,
+  );
+  const hasGitReviewBox = Boolean(
+    review?.available && (hasPendingGitChanges || hasCommittedReview || review.blocked),
+  );
   const hasCommittedGit =
     task.git?.status === 'committed' || task.git?.status === 'error';
+
+  const renderLogSection = (heading: string, liveBadge?: string, emptyText = '暂无日志记录') => (
+    <>
+      <div className="section-heading">
+        <h3>
+          {heading} {liveBadge && <span>{liveBadge}</span>}
+        </h3>
+        <div className="log-toolbar">
+          {!autoFollow && displayedLogs && (
+            <button
+              type="button"
+              className="text-button log-follow-btn"
+              onClick={scrollLogToBottom}
+            >
+              <ArrowDown size={12} />
+              回到底部
+            </button>
+          )}
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => setLogReadable(v => !v)}
+            title={logReadable ? '切换到原始日志输出' : '切换到提炼后的可读日志'}
+          >
+            {logReadable ? '可读' : '原始'}
+          </button>
+          <button
+            type="button"
+            className="text-button"
+            disabled={!displayedLogs}
+            onClick={() =>
+              void copyText(displayedLogs).then(
+                () => notify('日志已复制'),
+                () => setLogError('复制日志失败'),
+              )
+            }
+          >
+            <Clipboard size={12} />
+            复制日志
+          </button>
+        </div>
+      </div>
+      {logError && <p className="inline-error">{logError}</p>}
+      <pre ref={logPreRef} className="log-output" onScroll={handleLogScroll}>
+        {displayedLogs || emptyText}
+      </pre>
+    </>
+  );
 
   const renderDiffLines = (diffText: string) =>
     diffText.split('\n').map((line, index) => (
@@ -305,7 +515,9 @@ export function TaskDetail({
             defaultProjectDir={defaultProjectDir}
             projectDirs={projectDirs}
             onProjectsChange={() => void refresh()}
+            onDirtyChange={onDirtyChange}
             onSaved={() => {
+              onDirtyChange?.(false);
               setEditing(false);
               void refresh();
             }}
@@ -399,11 +611,12 @@ export function TaskDetail({
                     className="button primary"
                     disabled={busy}
                     onClick={() =>
-                      void perform(() =>
-                        post(`/tasks/${task.id}/run`, {
+                      void perform(async () => {
+                        const created = await post<Session>(`/tasks/${task.id}/run`, {
                           projectDir: effectiveProjectDir,
-                        }),
-                      )
+                        });
+                        setActiveSession(created.id);
+                      })
                     }
                   >
                     <Play size={14} />
@@ -585,15 +798,7 @@ export function TaskDetail({
                       </div>
                     )}
 
-                    <div className="section-heading">
-                      <h3>
-                        实时运行日志 <span>自动刷新</span>
-                      </h3>
-                    </div>
-                    {logError && <p className="inline-error">{logError}</p>}
-                    <pre className="log-output">
-                      {logs || '正在等待 Agent 输出日志…'}
-                    </pre>
+                    {renderLogSection('实时运行日志', '自动刷新', '正在等待 Agent 输出日志…')}
                   </>
                 )}
 
@@ -860,10 +1065,12 @@ export function TaskDetail({
                         disabled={busy}
                         onClick={() =>
                           void perform(
-                            () =>
-                              post(`/tasks/${task.id}/run`, {
+                            async () => {
+                              const created = await post<Session>(`/tasks/${task.id}/run`, {
                                 projectDir: effectiveProjectDir,
-                              }),
+                              });
+                              setActiveSession(created.id);
+                            },
                             '已重新运行任务',
                           )
                         }
@@ -899,13 +1106,21 @@ export function TaskDetail({
                     </div>
                   )}
 
-                  {hasPendingGitChanges && review && (
+                  {hasGitReviewBox && review && (
                     <div className="waiting-git-box">
                       <div className="repo-heading">
                         <GitBranch size={14} />
                         <strong>{review.branch || 'detached HEAD'}</strong>
                         <code>{review.head?.slice(0, 8)}</code>
-                        <span>{review.files.length} 个未提交改动文件</span>
+                        <span>
+                          {hasPendingGitChanges && hasCommittedReview
+                            ? `${review.files.length} 个未提交 · 已有提交 ${review.committedHash?.slice(0, 7)}`
+                            : hasPendingGitChanges
+                              ? `${review.files.length} 个未提交改动文件`
+                              : hasCommittedReview
+                                ? `已提交 ${review.committedHash?.slice(0, 7)}（${review.committedFiles?.length || 0} 个文件）`
+                                : 'Git 状态受限'}
+                        </span>
                         <button
                           type="button"
                           className="text-button"
@@ -919,33 +1134,56 @@ export function TaskDetail({
                           刷新
                         </button>
                       </div>
+                      {review.blocked && (
+                        <div className="inline-error">{review.blocked}</div>
+                      )}
+                      {hasCommittedReview && (
+                        <div className="git-committed-summary">
+                          <strong>
+                            Agent 已提交 <code>{review.committedHash?.slice(0, 8)}</code>
+                          </strong>
+                          {review.committedMessage && (
+                            <p>{review.committedMessage.split('\n')[0]}</p>
+                          )}
+                          {review.committedDiff && (
+                            <details className="stage-fold diff-fold">
+                              <summary>
+                                查看已提交改动 diff（{review.committedFiles?.length || 0} 个文件）
+                              </summary>
+                              <pre className="diff-output">
+                                {renderDiffLines(review.committedDiff)}
+                              </pre>
+                            </details>
+                          )}
+                        </div>
+                      )}
                       {review.excluded.length > 0 && (
                         <p className="context-note">
                           运行前已有的改动会保留：{review.excluded.join('、')}
                         </p>
                       )}
-                      {review.blocked && (
-                        <div className="inline-error">{review.blocked}</div>
-                      )}
-                      {review.diff && (
+                      {hasPendingGitChanges && review.diff && (
                         <details className="stage-fold diff-fold">
-                          <summary>查看代码改动 diff</summary>
+                          <summary>查看未提交改动 diff（{review.files.length} 个文件）</summary>
                           <pre className="diff-output">
                             {renderDiffLines(review.diff)}
                           </pre>
                         </details>
                       )}
-                      <label className="field">
-                        <span>Commit 信息</span>
-                        <textarea
-                          rows={3}
-                          value={commitMessage}
-                          onChange={event =>
-                            setCommitMessage(event.target.value)
-                          }
-                          disabled={busy}
-                        />
-                      </label>
+                      {hasPendingGitChanges && (
+                        <label className="field">
+                          <span>Commit 信息</span>
+                          <textarea
+                            rows={3}
+                            value={commitMessage}
+                            onChange={event => {
+                              commitMessageEditedRef.current = true;
+                              setCommitMessage(event.target.value);
+                            }}
+                            disabled={busy}
+                          />
+                        </label>
+                      )}
                     </div>
                   )}
 
@@ -1015,6 +1253,51 @@ export function TaskDetail({
                         >
                           <Check size={14} />
                           仅确认完成
+                        </button>
+                      </>
+                    ) : hasCommittedReview && review ? (
+                      <>
+                        <button
+                          className="button primary"
+                          disabled={busy || reviewLoading}
+                          onClick={() =>
+                            void perform(() =>
+                              post(`/tasks/${task.id}/complete`, {
+                                token: review.token,
+                                action: 'none',
+                                message: commitMessage,
+                              }),
+                            )
+                          }
+                        >
+                          <Check size={14} />
+                          {busy ? '处理中…' : '确认完成'}
+                        </button>
+                        <button
+                          className="button"
+                          disabled={
+                            busy ||
+                            reviewLoading ||
+                            !!review.blocked ||
+                            !health?.tools.gh.available
+                          }
+                          title={
+                            !health?.tools.gh.available
+                              ? '需要安装并登录 gh'
+                              : '推送当前任务分支并创建或关联 PR'
+                          }
+                          onClick={() =>
+                            void perform(() =>
+                              post(`/tasks/${task.id}/complete`, {
+                                token: review.token,
+                                action: 'pr',
+                                message: commitMessage,
+                              }),
+                            )
+                          }
+                        >
+                          <GitBranch size={14} />
+                          推送并创建 PR
                         </button>
                       </>
                     ) : (
@@ -1105,17 +1388,7 @@ export function TaskDetail({
                         />
                       </>
                     )}
-                    {session && (
-                      <>
-                        <div className="section-heading">
-                          <h3>运行日志</h3>
-                        </div>
-                        {logError && <p className="inline-error">{logError}</p>}
-                        <pre className="log-output">
-                          {logs || '等待日志输出…'}
-                        </pre>
-                      </>
-                    )}
+                    {session && renderLogSection('运行日志', undefined, '等待日志输出…')}
                   </div>
                 </details>
               </>
@@ -1384,17 +1657,7 @@ export function TaskDetail({
                         </div>
                       </>
                     )}
-                    {session && (
-                      <>
-                        <div className="section-heading">
-                          <h3>运行日志</h3>
-                        </div>
-                        {logError && <p className="inline-error">{logError}</p>}
-                        <pre className="log-output">
-                          {logs || '暂无日志记录'}
-                        </pre>
-                      </>
-                    )}
+                    {session && renderLogSection('运行日志', undefined, '暂无日志记录')}
                   </div>
                 </details>
 
@@ -1404,13 +1667,15 @@ export function TaskDetail({
                     disabled={busy}
                     onClick={() =>
                       void perform(async () => {
+                        const nextArchived = !task.archived;
                         if (
+                          nextArchived &&
                           task.archive.status !== 'done' &&
                           task.archive.status !== 'running'
                         ) {
                           await post(`/tasks/${task.id}/archive`);
                         }
-                        await setTaskArchived(task.id, !task.archived);
+                        await setTaskArchived(task.id, nextArchived);
                       })
                     }
                   >

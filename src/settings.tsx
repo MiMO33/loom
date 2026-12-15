@@ -202,7 +202,7 @@ export function SettingsPage({
     settingsView?.notifyProblem === 'denied'
       ? '系统设置里关闭了 Loom 的通知'
       : settingsView?.notifyProblem === 'unavailable'
-        ? '此系统无法显示通知'
+        ? '请通过 loom.app 启动以启用 macOS 系统通知'
         : '';
   const defaultTool = settingsView?.defaultTool || 'claude';
   const defaultOneShot = settingsView?.defaultOneShot ?? true;
@@ -592,7 +592,7 @@ export function SettingsPage({
                 <div className="magpie-row pref">
                   <div className="who">
                     <div className="name">默认 Obsidian 归档目录</div>
-                    <div className="sub">任务完成后生成的 Markdown 归档笔记默认存放路径</div>
+                    <div className="sub">任务完成后生成的 Markdown 归档笔记默认存放路径，可修改为本地 Obsidian Vault 路径</div>
                   </div>
                   <div className="magpie-val">
                     <input
@@ -811,6 +811,8 @@ export function SettingsPage({
                                 setEditingTool(null);
                                 void savePatch({ executables: nextExecs }).then(() => onRefreshHealth());
                               } else if (event.key === 'Escape') {
+                                event.preventDefault();
+                                event.stopPropagation();
                                 setEditingTool(null);
                                 setExecDrafts(settingsView?.executables || {});
                               }
@@ -999,7 +1001,18 @@ export function SettingsPage({
                                 ? `运行 ${sh.command}`
                                 : '未找到'}
                         </span>
-                        {!sh.ours && sh.profile && (
+                        {!sh.ours && sh.hasDir && (
+                          <button
+                            type="button"
+                            className="magpie-text-btn"
+                            disabled={cliBusy}
+                            title="修复 ~/.local/bin/loom 软链指向当前应用"
+                            onClick={() => void installCli('')}
+                          >
+                            修复软链
+                          </button>
+                        )}
+                        {!sh.ours && !sh.hasDir && sh.profile && (
                           <button
                             type="button"
                             className="magpie-text-btn"

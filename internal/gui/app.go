@@ -184,7 +184,7 @@ func (h *host) ApplySettings(s kanban.Settings) {
 		}
 	})
 	if h.notifier != nil && s.NotifyTaskEnd != nil && *s.NotifyTaskEnd {
-		go h.notifier.allowed()
+		h.notifier.ensureAuthorized(600 * time.Millisecond)
 	}
 }
 

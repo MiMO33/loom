@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Check, ChevronDown, ExternalLink, Folder, FolderOpen, LoaderCircle, Play, Plus, RefreshCw, RotateCw, Send, Settings as SettingsIcon, Square, X } from 'lucide-react';
-import type { Board, Health, Mode, Session, Settings, Task, TaskStatus, Tool } from '../shared/types';
+import type { Board, FeishuTasksSnapshot, Health, Mode, Session, Settings, Task, TaskStatus, Tool } from '../shared/types';
 import { ALL_TOOLS, DEFAULT_ARCHIVE_PATH, toolLabels } from '../shared/types';
 import { api, applyThemeAndZoom, chooseFolder, fitPanel, hidePanel, openExternal, openMainFromPanel, post, selectProject, shortPath } from './api';
 import { ToolMark } from './components';
 import { composeOptionReply, getMailBadge, latestAssistantMessage } from './mail';
 
-type PanelTab = 'inbox' | 'board' | 'preview';
+type PanelTab = 'inbox' | 'board' | 'tasks' | 'preview';
 type PreviewStatus = 'idle' | 'loading' | 'ready' | 'offline';
 type PanelTheme = NonNullable<Settings['theme']>;
 type ModePreset = 'oneshot' | 'headless' | 'tmux';
@@ -31,14 +31,33 @@ function cleanSnippet(text?: string): string {
     .trim();
 }
 
+function todayISO(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function shortDate(iso?: string): string {
+  if (!iso || iso.length < 10) return '';
+  return `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
+}
+
+function trackerDotClass(status: string): string {
+  if (status === '进行中') return 'stage-doing';
+  if (status === '审阅中') return 'stage-waiting';
+  return 'stage-todo';
+}
+
 function initialPanelTab(): PanelTab {
   const param = new URLSearchParams(window.location.search).get('tab');
-  if (param === 'inbox' || param === 'board' || param === 'preview') {
+  if (param === 'inbox' || param === 'board' || param === 'tasks' || param === 'preview') {
     return param;
   }
   try {
     const saved = localStorage.getItem('loom.panelTab');
-    if (saved === 'inbox' || saved === 'board' || saved === 'preview') {
+    if (saved === 'inbox' || saved === 'board' || saved === 'tasks' || saved === 'preview') {
       return saved;
     }
   } catch {
@@ -79,6 +98,9 @@ export function TrayPanel() {
   const [spinning, setSpinning] = useState(false);
   const [busyTaskId, setBusyTaskId] = useState<string>();
   const [expandedId, setExpandedId] = useState<string>();
+  const [expandedTrackerId, setExpandedTrackerId] = useState<string>();
+  const [feishuTasks, setFeishuTasks] = useState<FeishuTasksSnapshot | null>(null);
+  const [feishuLoaded, setFeishuLoaded] = useState(false);
   const [selectedOptionKey, setSelectedOptionKey] = useState<string | null>(null);
   const [replyText, setReplyText] = useState('');
   const [previewKey, setPreviewKey] = useState(0);
@@ -138,6 +160,25 @@ export function TrayPanel() {
     }
   }, []);
 
+  const refreshFeishuTasks = useCallback(async (force = false) => {
+    try {
+      const data = await api<FeishuTasksSnapshot>(force ? '/feishu-tasks?refresh=1' : '/feishu-tasks');
+      setFeishuTasks(data);
+    } catch (error) {
+      setFeishuTasks(prev => ({
+        configured: prev?.configured ?? true,
+        loading: false,
+        updatedAt: prev?.updatedAt,
+        baseUrl: prev?.baseUrl,
+        error: (error as Error).message || '拉取飞书任务失败',
+        tracker: prev?.tracker ?? [],
+        todos: prev?.todos ?? [],
+      }));
+    } finally {
+      setFeishuLoaded(true);
+    }
+  }, []);
+
   const selectTab = useCallback((next: PanelTab) => {
     setComposing(false);
     setTab(next);
@@ -177,6 +218,7 @@ export function TrayPanel() {
     };
 
     void refresh();
+    void refreshFeishuTasks(false);
     if (!document.hidden) startPoll();
 
     const onVisibility = () => {
@@ -184,11 +226,13 @@ export function TrayPanel() {
         stopPoll();
       } else {
         void refresh();
+        if (tabRef.current === 'tasks') void refreshFeishuTasks(false);
         startPoll();
       }
     };
     const onShown = () => {
       void refresh();
+      void refreshFeishuTasks(false);
       startPoll();
       if (previewStatusRef.current === 'ready') {
         sendPreviewMessage({ type: 'preview-hub:refresh' });
@@ -196,12 +240,15 @@ export function TrayPanel() {
         setPreviewKey(k => k + 1);
       }
     };
-    const onDevReload = () => void refresh();
+    const onDevReload = () => {
+      void refresh();
+      void refreshFeishuTasks(false);
+    };
     const onPanelTab = (event: Event) => {
       const next = (event as CustomEvent<{ tab?: string }>).detail?.tab;
       if (next === 'compose') {
         openComposer();
-      } else if (next === 'inbox' || next === 'board' || next === 'preview') {
+      } else if (next === 'inbox' || next === 'board' || next === 'tasks' || next === 'preview') {
         selectTab(next);
       }
     };
@@ -232,7 +279,21 @@ export function TrayPanel() {
       window.removeEventListener('loom:panel-tab', onPanelTab);
       window.removeEventListener('loom:settings-changed', onSettingsChanged);
     };
-  }, [refresh, selectTab, openComposer, sendPreviewMessage]);
+  }, [refresh, refreshFeishuTasks, selectTab, openComposer, sendPreviewMessage]);
+
+  useEffect(() => {
+    if (!composing && tab === 'tasks') {
+      void refreshFeishuTasks(false);
+    }
+  }, [composing, tab, refreshFeishuTasks]);
+
+  useEffect(() => {
+    if (!feishuTasks?.loading) return;
+    const t = window.setInterval(() => {
+      if (!document.hidden) void refreshFeishuTasks(false);
+    }, 1200);
+    return () => window.clearInterval(t);
+  }, [feishuTasks?.loading, refreshFeishuTasks]);
 
   useEffect(() => {
     if (!toast) return;
@@ -318,6 +379,8 @@ export function TrayPanel() {
           setExpandedId(undefined);
           setSelectedOptionKey(null);
           setReplyText('');
+        } else if (tab === 'tasks' && expandedTrackerId) {
+          setExpandedTrackerId(undefined);
         } else {
           void hidePanel().catch(() => undefined);
         }
@@ -340,12 +403,13 @@ export function TrayPanel() {
       if (!event.metaKey && !event.ctrlKey && !event.altKey) {
         if (event.key === '1') selectTab('inbox');
         else if (event.key === '2') selectTab('board');
-        else if (event.key === '3') selectTab('preview');
+        else if (event.key === '3') selectTab('tasks');
+        else if (event.key === '4') selectTab('preview');
       }
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectTab, openComposer, composing, expandedId]);
+  }, [selectTab, openComposer, composing, expandedId, expandedTrackerId, tab]);
 
   const inboxTasks = useMemo(() => {
     const waiting = board.tasks.filter(t => t.status === 'waiting');
@@ -362,6 +426,18 @@ export function TrayPanel() {
     () => board.tasks.filter(t => !(t.status === 'done' && t.archived)),
     [board.tasks],
   );
+
+  const feishuTracker = feishuTasks?.tracker ?? [];
+  const feishuTodos = feishuTasks?.todos ?? [];
+  const feishuActiveCount = feishuTracker.length + feishuTodos.length;
+
+  const openFeishuLink = useCallback((url?: string) => {
+    const target = url || feishuTasks?.baseUrl;
+    if (!target) return;
+    void openExternal(target)
+      .then(() => hidePanel().catch(() => undefined))
+      .catch(error => setToast((error as Error).message || '无法打开飞书链接'));
+  }, [feishuTasks?.baseUrl]);
 
   useEffect(() => {
     function onMessage(event: MessageEvent) {
@@ -426,7 +502,7 @@ export function TrayPanel() {
     const ro = new ResizeObserver(() => reportHeight());
     ro.observe(target);
     return () => ro.disconnect();
-  }, [reportHeight, composing, tab, inboxTasks.length, visibleBoardTasks.length, loaded, previewContentHeight, previewStatus, expandedId, composeError, draftProjectDir, draftTool]);
+  }, [reportHeight, composing, tab, inboxTasks.length, visibleBoardTasks.length, loaded, previewContentHeight, previewStatus, expandedId, expandedTrackerId, feishuLoaded, feishuTasks, composeError, draftProjectDir, draftTool]);
 
   function toggleExpand(taskId: string) {
     setExpandedId(prev => (prev === taskId ? undefined : taskId));
@@ -444,6 +520,8 @@ export function TrayPanel() {
           setPreviewMounted(true);
           setPreviewKey(k => k + 1);
         }
+      } else if (tab === 'tasks') {
+        await refreshFeishuTasks(true);
       } else {
         await refresh();
       }
@@ -617,9 +695,9 @@ export function TrayPanel() {
           </button>
           <button
             type="button"
-            className={`panel-icon-btn ${spinning ? 'is-spinning' : ''}`}
-            title={tab === 'preview' ? '刷新 Preview Hub' : '刷新任务'}
-            aria-label={tab === 'preview' ? '刷新 Preview Hub' : '刷新任务'}
+            className={`panel-icon-btn ${spinning || (tab === 'tasks' && feishuTasks?.loading) ? 'is-spinning' : ''}`}
+            title={tab === 'preview' ? '刷新 Preview Hub' : tab === 'tasks' ? '刷新飞书个人任务' : '刷新任务'}
+            aria-label={tab === 'preview' ? '刷新 Preview Hub' : tab === 'tasks' ? '刷新飞书个人任务' : '刷新任务'}
             onClick={() => void handleRefresh()}
           >
             <RefreshCw size={13.5} />
@@ -665,6 +743,16 @@ export function TrayPanel() {
         >
           <span>看板</span>
           {visibleBoardTasks.length > 0 && <em>{visibleBoardTasks.length}</em>}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={!composing && tab === 'tasks'}
+          className={!composing && tab === 'tasks' ? 'on' : ''}
+          onClick={() => selectTab('tasks')}
+        >
+          <span>任务</span>
+          {feishuActiveCount > 0 && <em>{feishuActiveCount}</em>}
         </button>
         <button
           type="button"
@@ -1187,6 +1275,233 @@ export function TrayPanel() {
                     </button>
                   </div>
                 </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {!composing && tab === 'tasks' && (
+          <div className="panel-scroll">
+            <div className="panel-measure" ref={contentRef}>
+              {feishuTasks?.error && (
+                <div className="panel-offline-bar" role="alert">
+                  <span>{feishuTasks.error}</span>
+                  <button type="button" className="panel-link-btn" onClick={() => void refreshFeishuTasks(true)}>
+                    <RotateCw size={11} />
+                    重试
+                  </button>
+                </div>
+              )}
+              {!feishuLoaded || (feishuTasks?.loading && feishuActiveCount === 0) ? (
+                <div className="panel-empty">
+                  <LoaderCircle size={16} className="spin" />
+                  <span>正在拉取飞书任务…</span>
+                </div>
+              ) : !feishuTasks?.configured ? (
+                <div className="panel-card panel-empty-card">
+                  <p>尚未配置飞书个人任务数据源（~/.loom/feishu-tasks.json）</p>
+                </div>
+              ) : feishuActiveCount === 0 ? (
+                <div className="panel-card panel-empty-card">
+                  <p>当前没有未完成的个人任务</p>
+                  {feishuTasks.baseUrl && (
+                    <button
+                      type="button"
+                      className="panel-link-btn"
+                      onClick={() => openFeishuLink(feishuTasks.baseUrl)}
+                    >
+                      <ArrowUpRight size={12.5} />
+                      打开飞书多维表格
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="panel-groups">
+                  {feishuTracker.length > 0 && (
+                    <section className="panel-group">
+                      <div className="panel-group-head">
+                        <i className="panel-dot stage-doing" />
+                        <span>Tracker</span>
+                        <em>{feishuTracker.length}</em>
+                      </div>
+                      <div className="panel-card panel-list">
+                        {feishuTracker.map(item => {
+                          const children = item.children ?? [];
+                          const hasChildren = children.length > 0;
+                          const expanded = hasChildren && expandedTrackerId === item.id;
+                          const today = todayISO();
+                          const overdue = Boolean(item.dueDate && item.dueDate < today);
+                          const targetUrl = item.docUrl || feishuTasks.baseUrl;
+                          const metaParts: Array<{ key: string; node: ReactNode }> = [];
+                          if (item.priority === '高') {
+                            metaParts.push({ key: 'prio', node: <span className="panel-task-prio">高</span> });
+                          }
+                          if (item.status && item.status !== '进行中') {
+                            metaParts.push({ key: 'status', node: <span>{item.status}</span> });
+                          }
+                          if (item.dueDate) {
+                            metaParts.push({
+                              key: 'due',
+                              node: (
+                                <span className={`panel-task-date ${overdue ? 'is-overdue' : ''}`}>
+                                  {shortDate(item.dueDate)}
+                                </span>
+                              ),
+                            });
+                          }
+                          if (item.category) {
+                            metaParts.push({ key: 'cat', node: <span>{item.category}</span> });
+                          }
+                          if ((item.totalChildren ?? 0) > 0) {
+                            metaParts.push({
+                              key: 'sub',
+                              node: (
+                                <span>
+                                  {item.doneChildren ? `${item.doneChildren}/${item.totalChildren}` : `${item.totalChildren} 子项`}
+                                </span>
+                              ),
+                            });
+                          }
+
+                          return (
+                            <div key={item.id || item.title} className="panel-inbox-item">
+                              <div
+                                className="panel-row panel-board-row"
+                                role="button"
+                                tabIndex={0}
+                                onClick={() => {
+                                  if (hasChildren) {
+                                    setExpandedTrackerId(prev => (prev === item.id ? undefined : item.id));
+                                  } else {
+                                    openFeishuLink(targetUrl);
+                                  }
+                                }}
+                                onKeyDown={e => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    if (hasChildren) {
+                                      setExpandedTrackerId(prev => (prev === item.id ? undefined : item.id));
+                                    } else {
+                                      openFeishuLink(targetUrl);
+                                    }
+                                  }
+                                }}
+                              >
+                                <div className="panel-row-main">
+                                  <div className="panel-row-head">
+                                    <i className={`panel-dot ${trackerDotClass(item.status)}`} />
+                                    <strong className="panel-row-title">{item.title}</strong>
+                                  </div>
+                                  {metaParts.length > 0 && (
+                                    <div className="panel-row-sub">
+                                      {metaParts.map((part, idx) => (
+                                        <span key={part.key} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                          {idx > 0 && <span className="panel-sep">·</span>}
+                                          {part.node}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                                {hasChildren ? (
+                                  <div className="panel-row-tools">
+                                    {targetUrl && (
+                                      <button
+                                        type="button"
+                                        className="panel-mini-icon"
+                                        title="在浏览器打开飞书文档"
+                                        aria-label="在浏览器打开飞书文档"
+                                        onClick={e => {
+                                          e.stopPropagation();
+                                          openFeishuLink(targetUrl);
+                                        }}
+                                      >
+                                        <ArrowUpRight size={13} />
+                                      </button>
+                                    )}
+                                    <ChevronDown size={13} className={`panel-chevron ${expanded ? 'open' : ''}`} />
+                                  </div>
+                                ) : (
+                                  targetUrl && <ArrowUpRight size={13} className="panel-row-arrow" />
+                                )}
+                              </div>
+                              {expanded && (
+                                <div className="panel-subtask-list">
+                                  {children.map(child => {
+                                    const childOverdue = Boolean(child.dueDate && child.dueDate < today);
+                                    const childUrl = child.docUrl || targetUrl;
+                                    return (
+                                      <button
+                                        key={child.id || child.title}
+                                        type="button"
+                                        className="panel-subtask-row"
+                                        onClick={() => openFeishuLink(childUrl)}
+                                      >
+                                        <i className={`panel-dot ${trackerDotClass(child.status)}`} />
+                                        <span className="panel-subtask-title">{child.title}</span>
+                                        {child.dueDate && (
+                                          <span className={`panel-task-date ${childOverdue ? 'is-overdue' : ''}`}>
+                                            {shortDate(child.dueDate)}
+                                          </span>
+                                        )}
+                                        {childUrl && <ArrowUpRight size={11.5} className="panel-row-arrow" />}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
+                  {feishuTodos.length > 0 && (
+                    <section className="panel-group">
+                      <div className="panel-group-head">
+                        <i className="panel-dot stage-todo" />
+                        <span>每日待办</span>
+                        <em>{feishuTodos.length}</em>
+                      </div>
+                      <div className="panel-card panel-list">
+                        {feishuTodos.map(todo => {
+                          const today = todayISO();
+                          const overdue = Boolean(todo.dueDate && todo.dueDate < today);
+                          const dateText = todo.dueDate
+                            ? `截止 ${shortDate(todo.dueDate)}`
+                            : todo.planDate
+                              ? `计划 ${shortDate(todo.planDate)}`
+                              : '';
+                          return (
+                            <div
+                              key={todo.id || todo.title}
+                              className="panel-row panel-board-row"
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => openFeishuLink(feishuTasks.baseUrl)}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  openFeishuLink(feishuTasks.baseUrl);
+                                }
+                              }}
+                            >
+                              <div className="panel-row-main">
+                                <strong className="panel-row-title">{todo.title}</strong>
+                                {dateText && (
+                                  <div className="panel-row-sub">
+                                    <span className={`panel-task-date ${overdue ? 'is-overdue' : ''}`}>{dateText}</span>
+                                  </div>
+                                )}
+                              </div>
+                              {feishuTasks.baseUrl && <ArrowUpRight size={13} className="panel-row-arrow" />}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
+                </div>
               )}
             </div>
           </div>

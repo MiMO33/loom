@@ -76,6 +76,9 @@ func TestPanelOptionsAndFrame(t *testing.T) {
 	if got := normalizePanelTab(" compose "); got != "compose" {
 		t.Fatalf("normalizePanelTab(compose) = %q, want %q", got, "compose")
 	}
+	if got := normalizePanelTab("tasks"); got != "tasks" {
+		t.Fatalf("normalizePanelTab(tasks) = %q, want %q", got, "tasks")
+	}
 	if got := normalizePanelTab("unknown"); got != "" {
 		t.Fatalf("normalizePanelTab(unknown) = %q, want empty", got)
 	}

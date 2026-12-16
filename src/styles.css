@@ -2593,4 +2593,49 @@ body.is-panel #root {
   gap: 6px;
 }
 
+.panel-task-prio {
+  color: var(--danger);
+  font-weight: 560;
+}
+
+.panel-task-date {
+  font-variant-numeric: tabular-nums;
+}
+
+.panel-task-date.is-overdue {
+  color: var(--danger);
+  font-weight: 520;
+}
+
+.panel-subtask-list {
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface-subtle) 55%, var(--surface));
+  padding: 3px 0;
+}
+
+.panel-subtask-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px 6px 24px;
+  text-align: left;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  transition: background-color 120ms, color 120ms;
+}
+
+.panel-subtask-row:hover {
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+
+.panel-subtask-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

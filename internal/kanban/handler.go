@@ -143,6 +143,21 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 		writeJSONBytes(w, http.StatusOK, b)
 	})
 
+	mux.HandleFunc("GET /api/feishu-tasks", func(w http.ResponseWriter, r *http.Request) {
+		if manager.FeishuTasks == nil {
+			writeJSON(w, http.StatusOK, FeishuTasksSnapshot{
+				Configured: false,
+				Tracker:    []FeishuTrackerTask{},
+				Todos:      []FeishuTodoTask{},
+			})
+			return
+		}
+		force := r.URL.Query().Get("refresh") == "1"
+		snap := manager.FeishuTasks.Get(r.Context(), force)
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, snap)
+	})
+
 	mux.HandleFunc("POST /api/projects", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Path string `json:"path"`

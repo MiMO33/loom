@@ -80,6 +80,7 @@ func Tail(path string, limit int64) string {
 type Manager struct {
 	Options     ManagerOptions
 	Store       *Store
+	FeishuTasks *FeishuTasksService
 	OnTaskEnd   func(TaskNotifyEvent)
 	mu          sync.Mutex
 	ticking     bool
@@ -100,12 +101,13 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		return nil, err
 	}
 	return &Manager{
-		Options:    opts,
-		Store:      store,
-		completing: make(map[string]bool),
-		launching:  make(map[string]bool),
-		repoLocks:  make(map[string]bool),
-		stopCh:     make(chan struct{}),
+		Options:     opts,
+		Store:       store,
+		FeishuTasks: NewFeishuTasksService(store.Root),
+		completing:  make(map[string]bool),
+		launching:   make(map[string]bool),
+		repoLocks:   make(map[string]bool),
+		stopCh:      make(chan struct{}),
 	}, nil
 }
 
@@ -128,6 +130,9 @@ func (m *Manager) Start() {
 			}
 		}
 	}()
+	if m.FeishuTasks != nil {
+		m.FeishuTasks.StartBackgroundLoop(m.stopCh, &m.tickWg)
+	}
 }
 
 func (m *Manager) Close() {

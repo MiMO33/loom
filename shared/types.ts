@@ -156,6 +156,37 @@ export interface Board {
   settings?: Settings;
 }
 
+export interface FeishuTrackerTask {
+  id: string;
+  title: string;
+  status: string;
+  priority?: string;
+  category?: string;
+  dueDate?: string;
+  docUrl?: string;
+  totalChildren?: number;
+  doneChildren?: number;
+  children?: FeishuTrackerTask[];
+}
+
+export interface FeishuTodoTask {
+  id: string;
+  title: string;
+  status: string;
+  dueDate?: string;
+  planDate?: string;
+}
+
+export interface FeishuTasksSnapshot {
+  configured: boolean;
+  loading: boolean;
+  updatedAt?: string;
+  baseUrl?: string;
+  error?: string;
+  tracker: FeishuTrackerTask[];
+  todos: FeishuTodoTask[];
+}
+
 export interface ToolHealth { available: boolean; version: string }
 export interface Health {
   tools: Record<Tool | 'tmux' | 'git' | 'gh', ToolHealth>;

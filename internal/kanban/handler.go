@@ -158,6 +158,27 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 		writeJSON(w, http.StatusOK, snap)
 	})
 
+	mux.HandleFunc("POST /api/feishu-tasks/pin", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := decodeBody(r, &in); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if manager.FeishuTasks == nil {
+			writeJSON(w, http.StatusOK, FeishuTasksSnapshot{
+				Configured: false,
+				Tracker:    []FeishuTrackerTask{},
+				Todos:      []FeishuTodoTask{},
+			})
+			return
+		}
+		snap := manager.FeishuTasks.SetPinnedID(in.ID)
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, snap)
+	})
+
 	mux.HandleFunc("POST /api/projects", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Path string `json:"path"`

@@ -130,6 +130,45 @@ func formatTrayBadge(doing, waiting int) string {
 	}
 }
 
+func truncateTrayTitle(title string, maxWidth int) string {
+	clean := strings.Join(strings.Fields(strings.TrimSpace(title)), " ")
+	if clean == "" || maxWidth <= 0 {
+		return ""
+	}
+	width := 0
+	var b strings.Builder
+	for i, r := range clean {
+		w := 1
+		if r > 0x7f {
+			w = 2
+		}
+		if width+w > maxWidth {
+			if i == 0 {
+				return string(r) + "…"
+			}
+			return strings.TrimRight(b.String(), " ") + "…"
+		}
+		b.WriteRune(r)
+		width += w
+	}
+	return b.String()
+}
+
+func formatTrayLabel(doing, waiting int, taskTitle string) string {
+	badge := formatTrayBadge(doing, waiting)
+	shortTitle := truncateTrayTitle(taskTitle, 24)
+	switch {
+	case badge != "" && shortTitle != "":
+		return badge + " " + shortTitle
+	case badge != "":
+		return badge
+	case shortTitle != "":
+		return shortTitle
+	default:
+		return ""
+	}
+}
+
 func resolveAppDir(cwd string) string {
 	if cwd != "" && cwd != "/" {
 		return cwd
@@ -380,10 +419,21 @@ func Run(version string, openWeb bool) error {
 		h.togglePanel()
 	})
 
+	trayRefreshCh := make(chan struct{}, 1)
+	if manager != nil && manager.FeishuTasks != nil {
+		manager.FeishuTasks.SetOnChange(func() {
+			select {
+			case trayRefreshCh <- struct{}{}:
+			default:
+			}
+		})
+	}
+
 	go func() {
 		<-h.ready
-		updateStatus := func(lastLabel *string) {
+		updateStatus := func(lastKey *string) {
 			doing, waiting := 0, 0
+			currentTaskTitle := ""
 			if manager != nil {
 				manager.Lock()
 				for _, t := range manager.Store.Data.Tasks {
@@ -395,24 +445,36 @@ func Run(version string, openWeb bool) error {
 					}
 				}
 				manager.Unlock()
+				if manager.FeishuTasks != nil {
+					_, currentTaskTitle = manager.FeishuTasks.CurrentMenuBarTask()
+				}
 			} else if d, w, s, ok := devBoardSummary(); ok {
 				doing, waiting = d, w
 				if s != nil {
 					h.setCachedSettings(*s)
 				}
+				currentTaskTitle = devFeishuCurrentTask()
 			} else {
 				return
 			}
 			label := "状态：空闲"
-			tooltip := "Loom · Agent 任务看板"
+			tooltipParts := []string{"Loom"}
 			if doing > 0 || waiting > 0 {
 				label = fmt.Sprintf("执行中 %d · 待确认 %d", doing, waiting)
-				tooltip = "Loom · " + label
+				tooltipParts = append(tooltipParts, label)
 			}
-			badge := formatTrayBadge(doing, waiting)
-			if label != *lastLabel {
-				*lastLabel = label
-				l, tip, b := label, tooltip, badge
+			if currentTaskTitle != "" {
+				tooltipParts = append(tooltipParts, currentTaskTitle)
+			}
+			tooltip := "Loom · Agent 任务看板"
+			if len(tooltipParts) > 1 {
+				tooltip = strings.Join(tooltipParts, " · ")
+			}
+			trayText := formatTrayLabel(doing, waiting, currentTaskTitle)
+			key := label + "\x00" + tooltip + "\x00" + trayText
+			if key != *lastKey {
+				*lastKey = key
+				l, tip, b := label, tooltip, trayText
 				application.InvokeAsync(func() {
 					statusItem.SetLabel(l)
 					h.tray.SetLabel(b)
@@ -421,12 +483,17 @@ func Run(version string, openWeb bool) error {
 				})
 			}
 		}
-		lastLabel := ""
-		updateStatus(&lastLabel)
+		lastKey := ""
+		updateStatus(&lastKey)
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
-		for range ticker.C {
-			updateStatus(&lastLabel)
+		for {
+			select {
+			case <-ticker.C:
+				updateStatus(&lastKey)
+			case <-trayRefreshCh:
+				updateStatus(&lastKey)
+			}
 		}
 	}()
 

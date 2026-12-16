@@ -146,6 +146,39 @@ func TestFeishuTasksServiceCachingAndFallback(t *testing.T) {
 	if errSnap.Error == "" || len(errSnap.Tracker) != 3 || len(errSnap.Todos) != 3 {
 		t.Fatalf("expected stale cache preserved on error, got %+v", errSnap)
 	}
+
+	// 默认返回首个进行中的顶层 Tracker 任务。
+	id, title := svc.CurrentMenuBarTask()
+	if id != "recP2" || title != "[0039] 氢气实验" {
+		t.Fatalf("unexpected default menu bar task: id=%q title=%q", id, title)
+	}
+
+	// 置顶子任务并校验持久化与 onChange 通知。
+	notified := 0
+	svc.SetOnChange(func() { notified++ })
+	pinned := svc.SetPinnedID("recC2")
+	if pinned.PinnedID != "recC2" || notified != 1 {
+		t.Fatalf("unexpected pin result: pinnedId=%q notified=%d", pinned.PinnedID, notified)
+	}
+	if id, title := svc.CurrentMenuBarTask(); id != "recC2" || title != "子项2 进行中" {
+		t.Fatalf("expected pinned child task, got id=%q title=%q", id, title)
+	}
+
+	// 重建实例应恢复置顶任务。
+	svc3 := NewFeishuTasksService(dir)
+	if id, title := svc3.CurrentMenuBarTask(); id != "recC2" || title != "子项2 进行中" {
+		t.Fatalf("expected restored pinned task, got id=%q title=%q", id, title)
+	}
+
+	// 置顶每日待办生效，取消置顶回退默认任务。
+	svc.SetPinnedID("recT4")
+	if id, title := svc.CurrentMenuBarTask(); id != "recT4" || title != "较早截止" {
+		t.Fatalf("expected pinned todo, got id=%q title=%q", id, title)
+	}
+	svc.SetPinnedID("")
+	if id, title := svc.CurrentMenuBarTask(); id != "recP2" || title != "[0039] 氢气实验" {
+		t.Fatalf("expected default after unpin, got id=%q title=%q", id, title)
+	}
 }
 
 func TestFeishuTasksAPIHandler(t *testing.T) {

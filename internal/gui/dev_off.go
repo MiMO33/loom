@@ -25,3 +25,5 @@ func startDevControl(*host, string) {}
 func devBoardSummary() (doing, waiting int, settings *kanban.Settings, ok bool) {
 	return 0, 0, nil, false
 }
+
+func devFeishuCurrentTask() string { return "" }

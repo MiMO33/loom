@@ -101,6 +101,25 @@ func TestFormatTrayBadge(t *testing.T) {
 	}
 }
 
+func TestFormatTrayLabel(t *testing.T) {
+	cases := []struct {
+		doing, waiting int
+		title          string
+		want           string
+	}{
+		{0, 0, "", ""},
+		{0, 0, "[0042] 技术学习", "[0042] 技术学习"},
+		{1, 0, "[0042] 技术学习", "⋯1 [0042] 技术学习"},
+		{0, 2, "[0044] 12-24 阶段性成果汇报", "2 [0044] 12-24 阶段性成果…"},
+		{0, 0, "  Vendor   的内容要做缓存\n", "Vendor 的内容要做缓存"},
+	}
+	for _, c := range cases {
+		if got := formatTrayLabel(c.doing, c.waiting, c.title); got != c.want {
+			t.Fatalf("formatTrayLabel(%d,%d,%q) = %q, want %q", c.doing, c.waiting, c.title, got, c.want)
+		}
+	}
+}
+
 func TestNotifyRunningPanel(t *testing.T) {
 	var gotHeader string
 	var gotTab string

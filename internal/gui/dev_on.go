@@ -487,3 +487,57 @@ func devBoardSummary() (doing, waiting int, settings *kanban.Settings, ok bool) 
 	s := board.Settings.Normalized()
 	return doing, waiting, &s, true
 }
+
+func devFeishuCurrentTask() string {
+	backend := os.Getenv("LOOM_DEV_BACKEND")
+	if backend == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+backend+"/api/feishu-tasks", nil)
+	if err != nil {
+		return ""
+	}
+	res, err := backendClient.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return ""
+	}
+	var snap kanban.FeishuTasksSnapshot
+	if err := json.NewDecoder(res.Body).Decode(&snap); err != nil || !snap.Configured {
+		return ""
+	}
+	if snap.PinnedID != "" {
+		for _, item := range snap.Tracker {
+			if item.ID == snap.PinnedID {
+				return item.Title
+			}
+			for _, child := range item.Children {
+				if child.ID == snap.PinnedID {
+					return child.Title
+				}
+			}
+		}
+		for _, todo := range snap.Todos {
+			if todo.ID == snap.PinnedID {
+				return todo.Title
+			}
+		}
+	}
+	for _, item := range snap.Tracker {
+		if item.Status == "进行中" || item.Status == "审阅中" {
+			return item.Title
+		}
+	}
+	if len(snap.Todos) > 0 {
+		return snap.Todos[0].Title
+	}
+	if len(snap.Tracker) > 0 {
+		return snap.Tracker[0].Title
+	}
+	return ""
+}

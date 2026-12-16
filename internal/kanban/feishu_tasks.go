@@ -67,14 +67,12 @@ type FeishuTasksSnapshot struct {
 	UpdatedAt  string              `json:"updatedAt,omitempty"`
 	BaseURL    string              `json:"baseUrl,omitempty"`
 	Error      string              `json:"error,omitempty"`
-	PinnedID   string              `json:"pinnedId,omitempty"`
 	Tracker    []FeishuTrackerTask `json:"tracker"`
 	Todos      []FeishuTodoTask    `json:"todos"`
 }
 
 type feishuDiskCache struct {
 	UpdatedAt string              `json:"updatedAt"`
-	PinnedID  string              `json:"pinnedId,omitempty"`
 	Tracker   []FeishuTrackerTask `json:"tracker"`
 	Todos     []FeishuTodoTask    `json:"todos"`
 }
@@ -82,15 +80,13 @@ type feishuDiskCache struct {
 type feishuTableFetcher func(ctx context.Context, baseToken, tableID string) ([]byte, error)
 
 type FeishuTasksService struct {
-	dataDir  string
-	fetch    feishuTableFetcher
-	now      func() time.Time
-	onChange func()
+	dataDir string
+	fetch   feishuTableFetcher
+	now     func() time.Time
 
 	mu           sync.Mutex
 	tracker      []FeishuTrackerTask
 	todos        []FeishuTodoTask
-	pinnedID     string
 	updatedAt    time.Time
 	lastError    string
 	refreshing   bool
@@ -158,23 +154,18 @@ func (s *FeishuTasksService) loadDiskCache() {
 	s.mu.Lock()
 	s.tracker = dc.Tracker
 	s.todos = dc.Todos
-	s.pinnedID = strings.TrimSpace(dc.PinnedID)
 	s.updatedAt = ts
 	s.mu.Unlock()
 }
 
-func (s *FeishuTasksService) saveDiskCache(updatedAt time.Time, pinnedID string, tracker []FeishuTrackerTask, todos []FeishuTodoTask) {
+func (s *FeishuTasksService) saveDiskCache(updatedAt time.Time, tracker []FeishuTrackerTask, todos []FeishuTodoTask) {
 	if s.dataDir == "" {
 		return
 	}
 	dc := feishuDiskCache{
-		UpdatedAt: "",
-		PinnedID:  strings.TrimSpace(pinnedID),
+		UpdatedAt: updatedAt.UTC().Format(time.RFC3339Nano),
 		Tracker:   tracker,
 		Todos:     todos,
-	}
-	if !updatedAt.IsZero() {
-		dc.UpdatedAt = updatedAt.UTC().Format(time.RFC3339Nano)
 	}
 	b, err := json.MarshalIndent(dc, "", "  ")
 	if err != nil {
@@ -190,79 +181,6 @@ func (s *FeishuTasksService) saveDiskCache(updatedAt time.Time, pinnedID string,
 	if err := os.Rename(tmp, s.cachePath()); err != nil {
 		_ = os.Remove(tmp)
 	}
-}
-
-func (s *FeishuTasksService) SetOnChange(fn func()) {
-	s.mu.Lock()
-	s.onChange = fn
-	s.mu.Unlock()
-}
-
-func (s *FeishuTasksService) notifyChange() {
-	s.mu.Lock()
-	fn := s.onChange
-	s.mu.Unlock()
-	if fn != nil {
-		fn()
-	}
-}
-
-func (s *FeishuTasksService) SetPinnedID(id string) FeishuTasksSnapshot {
-	cfg := s.LoadConfig()
-	id = strings.TrimSpace(id)
-
-	s.mu.Lock()
-	s.pinnedID = id
-	updatedAt := s.updatedAt
-	tracker := cloneFeishuTrackerList(s.tracker)
-	todos := cloneFeishuTodoList(s.todos)
-	snap := s.snapshotLocked(cfg)
-	s.mu.Unlock()
-
-	s.saveDiskCache(updatedAt, id, tracker, todos)
-	s.notifyChange()
-	return snap
-}
-
-// CurrentMenuBarTask 返回应显示在 macOS 系统菜单栏的当前任务标题：
-// 优先返回用户置顶任务；若未置顶或置顶项已不在未完成清单中，回退到首个进行中/审阅中的 Tracker 任务，再回退到每日待办或其余未开始任务。
-func (s *FeishuTasksService) CurrentMenuBarTask() (id, title string) {
-	if !s.LoadConfig().Configured() {
-		return "", ""
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.pinnedID != "" {
-		for _, item := range s.tracker {
-			if item.ID == s.pinnedID {
-				return item.ID, item.Title
-			}
-			for _, child := range item.Children {
-				if child.ID == s.pinnedID {
-					return child.ID, child.Title
-				}
-			}
-		}
-		for _, todo := range s.todos {
-			if todo.ID == s.pinnedID {
-				return todo.ID, todo.Title
-			}
-		}
-	}
-
-	for _, item := range s.tracker {
-		if item.Status == "进行中" || item.Status == "审阅中" {
-			return item.ID, item.Title
-		}
-	}
-	if len(s.todos) > 0 {
-		return s.todos[0].ID, s.todos[0].Title
-	}
-	if len(s.tracker) > 0 {
-		return s.tracker[0].ID, s.tracker[0].Title
-	}
-	return "", ""
 }
 
 func cloneFeishuTrackerList(in []FeishuTrackerTask) []FeishuTrackerTask {
@@ -296,7 +214,6 @@ func (s *FeishuTasksService) snapshotLocked(cfg FeishuTasksConfig) FeishuTasksSn
 		Loading:    s.refreshing,
 		BaseURL:    cfg.BaseURL,
 		Error:      s.lastError,
-		PinnedID:   s.pinnedID,
 		Tracker:    cloneFeishuTrackerList(s.tracker),
 		Todos:      cloneFeishuTodoList(s.todos),
 	}
@@ -412,10 +329,7 @@ func (s *FeishuTasksService) startRefreshLocked(cfg FeishuTasksConfig) chan stru
 		tracker, todos, err := s.fetchAll(ctx, cfg)
 		fetchedAt := s.now()
 		if err == nil {
-			s.mu.Lock()
-			pinnedID := s.pinnedID
-			s.mu.Unlock()
-			s.saveDiskCache(fetchedAt, pinnedID, tracker, todos)
+			s.saveDiskCache(fetchedAt, tracker, todos)
 		}
 
 		s.mu.Lock()
@@ -431,10 +345,6 @@ func (s *FeishuTasksService) startRefreshLocked(cfg FeishuTasksConfig) chan stru
 		s.cancelActive = nil
 		close(done)
 		s.mu.Unlock()
-
-		if err == nil {
-			s.notifyChange()
-		}
 	}()
 
 	return done

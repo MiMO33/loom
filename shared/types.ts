@@ -183,7 +183,6 @@ export interface FeishuTasksSnapshot {
   updatedAt?: string;
   baseUrl?: string;
   error?: string;
-  pinnedId?: string;
   tracker: FeishuTrackerTask[];
   todos: FeishuTodoTask[];
 }

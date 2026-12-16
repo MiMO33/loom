@@ -1,5 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, Check, ChevronDown, ExternalLink, Folder, FolderOpen, LoaderCircle, Pin, Play, Plus, RefreshCw, RotateCw, Send, Settings as SettingsIcon, Square, X } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, ExternalLink, Folder, FolderOpen, LoaderCircle, Play, Plus, RefreshCw, RotateCw, Send, Settings as SettingsIcon, Square, X } from 'lucide-react';
 import type { Board, FeishuTasksSnapshot, Health, Mode, Session, Settings, Task, TaskStatus, Tool } from '../shared/types';
 import { ALL_TOOLS, DEFAULT_ARCHIVE_PATH, toolLabels } from '../shared/types';
 import { api, applyThemeAndZoom, chooseFolder, fitPanel, hidePanel, openExternal, openMainFromPanel, post, selectProject, shortPath } from './api';
@@ -438,16 +438,6 @@ export function TrayPanel() {
       .then(() => hidePanel().catch(() => undefined))
       .catch(error => setToast((error as Error).message || '无法打开飞书链接'));
   }, [feishuTasks?.baseUrl]);
-
-  const togglePinFeishuTask = useCallback(async (id: string) => {
-    const nextId = feishuTasks?.pinnedId === id ? '' : id;
-    try {
-      const updated = await post<FeishuTasksSnapshot>('/feishu-tasks/pin', { id: nextId });
-      setFeishuTasks(updated);
-    } catch (error) {
-      setToast((error as Error).message || '置顶失败');
-    }
-  }, [feishuTasks?.pinnedId]);
 
   useEffect(() => {
     function onMessage(event: MessageEvent) {
@@ -1413,64 +1403,39 @@ export function TrayPanel() {
                                     </div>
                                   )}
                                 </div>
-                                <div className="panel-row-tools">
-                                  {item.id && (
-                                    <button
-                                      type="button"
-                                      className={`panel-mini-icon panel-pin-btn ${feishuTasks.pinnedId === item.id ? 'is-pinned' : ''}`}
-                                      title={feishuTasks.pinnedId === item.id ? '取消菜单栏置顶' : '置顶到顶部菜单栏'}
-                                      aria-label={feishuTasks.pinnedId === item.id ? '取消菜单栏置顶' : '置顶到顶部菜单栏'}
-                                      aria-pressed={feishuTasks.pinnedId === item.id}
-                                      onClick={e => {
-                                        e.stopPropagation();
-                                        void togglePinFeishuTask(item.id);
-                                      }}
-                                    >
-                                      <Pin size={12} />
-                                    </button>
-                                  )}
-                                  {hasChildren ? (
-                                    <>
-                                      {targetUrl && (
-                                        <button
-                                          type="button"
-                                          className="panel-mini-icon"
-                                          title="在浏览器打开飞书文档"
-                                          aria-label="在浏览器打开飞书文档"
-                                          onClick={e => {
-                                            e.stopPropagation();
-                                            openFeishuLink(targetUrl);
-                                          }}
-                                        >
-                                          <ArrowUpRight size={13} />
-                                        </button>
-                                      )}
-                                      <ChevronDown size={13} className={`panel-chevron ${expanded ? 'open' : ''}`} />
-                                    </>
-                                  ) : (
-                                    targetUrl && <ArrowUpRight size={13} className="panel-row-arrow" />
-                                  )}
-                                </div>
+                                {hasChildren ? (
+                                  <div className="panel-row-tools">
+                                    {targetUrl && (
+                                      <button
+                                        type="button"
+                                        className="panel-mini-icon"
+                                        title="在浏览器打开飞书文档"
+                                        aria-label="在浏览器打开飞书文档"
+                                        onClick={e => {
+                                          e.stopPropagation();
+                                          openFeishuLink(targetUrl);
+                                        }}
+                                      >
+                                        <ArrowUpRight size={13} />
+                                      </button>
+                                    )}
+                                    <ChevronDown size={13} className={`panel-chevron ${expanded ? 'open' : ''}`} />
+                                  </div>
+                                ) : (
+                                  targetUrl && <ArrowUpRight size={13} className="panel-row-arrow" />
+                                )}
                               </div>
                               {expanded && (
                                 <div className="panel-subtask-list">
                                   {children.map(child => {
                                     const childOverdue = Boolean(child.dueDate && child.dueDate < today);
                                     const childUrl = child.docUrl || targetUrl;
-                                    const childPinned = Boolean(child.id && feishuTasks.pinnedId === child.id);
                                     return (
-                                      <div
+                                      <button
                                         key={child.id || child.title}
+                                        type="button"
                                         className="panel-subtask-row"
-                                        role="button"
-                                        tabIndex={0}
                                         onClick={() => openFeishuLink(childUrl)}
-                                        onKeyDown={e => {
-                                          if (e.key === 'Enter' || e.key === ' ') {
-                                            e.preventDefault();
-                                            openFeishuLink(childUrl);
-                                          }
-                                        }}
                                       >
                                         <i className={`panel-dot ${trackerDotClass(child.status)}`} />
                                         <span className="panel-subtask-title">{child.title}</span>
@@ -1479,23 +1444,8 @@ export function TrayPanel() {
                                             {shortDate(child.dueDate)}
                                           </span>
                                         )}
-                                        {child.id && (
-                                          <button
-                                            type="button"
-                                            className={`panel-mini-icon panel-pin-btn ${childPinned ? 'is-pinned' : ''}`}
-                                            title={childPinned ? '取消菜单栏置顶' : '置顶到顶部菜单栏'}
-                                            aria-label={childPinned ? '取消菜单栏置顶' : '置顶到顶部菜单栏'}
-                                            aria-pressed={childPinned}
-                                            onClick={e => {
-                                              e.stopPropagation();
-                                              void togglePinFeishuTask(child.id);
-                                            }}
-                                          >
-                                            <Pin size={11} />
-                                          </button>
-                                        )}
                                         {childUrl && <ArrowUpRight size={11.5} className="panel-row-arrow" />}
-                                      </div>
+                                      </button>
                                     );
                                   })}
                                 </div>
@@ -1544,24 +1494,7 @@ export function TrayPanel() {
                                   </div>
                                 )}
                               </div>
-                              <div className="panel-row-tools">
-                                {todo.id && (
-                                  <button
-                                    type="button"
-                                    className={`panel-mini-icon panel-pin-btn ${feishuTasks.pinnedId === todo.id ? 'is-pinned' : ''}`}
-                                    title={feishuTasks.pinnedId === todo.id ? '取消菜单栏置顶' : '置顶到顶部菜单栏'}
-                                    aria-label={feishuTasks.pinnedId === todo.id ? '取消菜单栏置顶' : '置顶到顶部菜单栏'}
-                                    aria-pressed={feishuTasks.pinnedId === todo.id}
-                                    onClick={e => {
-                                      e.stopPropagation();
-                                      void togglePinFeishuTask(todo.id);
-                                    }}
-                                  >
-                                    <Pin size={12} />
-                                  </button>
-                                )}
-                                {feishuTasks.baseUrl && <ArrowUpRight size={13} className="panel-row-arrow" />}
-                              </div>
+                              {feishuTasks.baseUrl && <ArrowUpRight size={13} className="panel-row-arrow" />}
                             </div>
                           );
                         })}

@@ -187,6 +187,27 @@ export interface FeishuTasksSnapshot {
   todos: FeishuTodoTask[];
 }
 
+export interface CcdSessionNode {
+  id: string;
+  title: string;
+  state: 'working' | 'idle';
+  edgeLabel?: string;
+  relation: string;
+  repo: string;
+  updatedAt: number;
+  link: string;
+  overallGoal: string;
+  currentGoal: string;
+  lastReply: string;
+  children: CcdSessionNode[];
+}
+
+export interface CcdSessionsSnapshot {
+  updatedAt: string;
+  count: number;
+  trees: CcdSessionNode[];
+}
+
 export interface ToolHealth { available: boolean; version: string }
 export interface Health {
   tools: Record<Tool | 'tmux' | 'git' | 'gh', ToolHealth>;

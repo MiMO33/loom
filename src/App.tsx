@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowUpRight, Check, ChevronsUpDown, ExternalLink, FileText, Folder, FolderOpen, GitBranch, LoaderCircle, MessageSquare, Play, Plus, RefreshCw, Search, Settings as SettingsIcon, Terminal, Trash2, X } from 'lucide-react';
-import type { Board, Health, SettingsView, Task, TaskStatus } from '../shared/types';
+import type { Board, CcdSessionsSnapshot, Health, SettingsView, Task, TaskStatus } from '../shared/types';
 import { toolLabels } from '../shared/types';
 import { api, applyThemeAndZoom, chooseFolder, confirmAction, copyText, currentPageZoom, date, post, removeProject, removeTask, selectProject, setTaskArchived, shortPath } from './api';
 import { SessionRow, ToolMark } from './components';
@@ -8,6 +8,7 @@ import { TaskEditor } from './editor';
 import { TaskDetail } from './details';
 import { getMailBadge, latestAssistantMessage, MailInbox } from './mail';
 import { TrayPanel } from './panel';
+import { SessionsForest } from './sessions';
 import { SettingsPage } from './settings';
 
 function cleanPreview(text?: string): string {
@@ -46,12 +47,16 @@ export default function App() {
 
 function MainApp() {
   const [board, setBoard] = useState<Board>({ tasks: [], revision: -1 });
+  const [ccdSessions, setCcdSessions] = useState<CcdSessionsSnapshot | null>(null);
+  const [ccdLoaded, setCcdLoaded] = useState(false);
   const [health, setHealth] = useState<Health>();
   const [settingsView, setSettingsView] = useState<SettingsView>();
-  const [view, setView] = useState<'inbox' | 'board' | 'settings'>(() => {
-    const param = new URLSearchParams(window.location.search).get('view');
-    if (param === 'settings' || param === 'board' || param === 'inbox') return param;
-    return 'inbox';
+  const [view, setView] = useState<'sessions' | 'inbox' | 'board' | 'settings'>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const param = params.get('view');
+    if (param === 'settings' || param === 'board' || param === 'inbox' || param === 'sessions') return param;
+    if (params.get('open')) return 'inbox';
+    return 'sessions';
   });
   const [connected, setConnected] = useState(true);
   const [loaded, setLoaded] = useState(false);
@@ -85,7 +90,10 @@ function MainApp() {
   const [contextMenu, setContextMenu] = useState<{ task: Task; x: number; y: number }>();
   const modalRef = useRef<HTMLElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
-  const prevViewRef = useRef<'inbox' | 'board'>(view === 'board' ? 'board' : 'inbox');
+  const prevViewRef = useRef<'sessions' | 'inbox' | 'board'>(
+    view === 'board' ? 'board' : view === 'inbox' ? 'inbox' : 'sessions',
+  );
+  const ccdSigRef = useRef('');
   const projectsWrapRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const editorDirtyRef = useRef(false);
@@ -196,7 +204,21 @@ function MainApp() {
     }
   }, []);
 
-  const switchView = useCallback((next: 'inbox' | 'board' | 'settings') => {
+  const refreshCcdSessions = useCallback(async () => {
+    try {
+      const data = await api<CcdSessionsSnapshot>('/ccd-sessions');
+      const sig = JSON.stringify(data.trees);
+      if (sig !== ccdSigRef.current) {
+        ccdSigRef.current = sig;
+        setCcdSessions(data);
+      }
+      setCcdLoaded(true);
+    } catch {
+      setCcdLoaded(true);
+    }
+  }, []);
+
+  const switchView = useCallback((next: 'sessions' | 'inbox' | 'board' | 'settings') => {
     setView(current => {
       if (next === 'settings' && current !== 'settings') {
         prevViewRef.current = current;
@@ -212,8 +234,8 @@ function MainApp() {
       if (!url.searchParams.get('tab')) {
         url.searchParams.set('tab', savedTab);
       }
-    } else if (next === 'board') {
-      url.searchParams.set('view', 'board');
+    } else if (next === 'board' || next === 'inbox') {
+      url.searchParams.set('view', next);
       url.searchParams.delete('tab');
     } else {
       url.searchParams.delete('view');
@@ -229,7 +251,10 @@ function MainApp() {
     const startTimers = () => {
       if (poll === undefined) {
         poll = window.setInterval(() => {
-          if (!document.hidden) void refresh();
+          if (!document.hidden) {
+            void refresh();
+            void refreshCcdSessions();
+          }
         }, 1800);
       }
       if (timer === undefined) {
@@ -248,6 +273,7 @@ function MainApp() {
     };
 
     void refresh();
+    void refreshCcdSessions();
     void refreshHealth(false);
     void refreshSettings();
     if (!document.hidden) startTimers();
@@ -258,15 +284,18 @@ function MainApp() {
       } else {
         setNow(Date.now());
         void refresh();
+        void refreshCcdSessions();
         startTimers();
       }
     };
     const onFocus = () => {
       setNow(Date.now());
       void refresh();
+      void refreshCcdSessions();
     };
     const onDevReload = () => {
       void refresh();
+      void refreshCcdSessions();
       void refreshSettings();
     };
     document.addEventListener('visibilitychange', onVisibility);
@@ -278,7 +307,7 @@ function MainApp() {
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('loom:dev-reload', onDevReload);
     };
-  }, [refresh, refreshHealth, refreshSettings]);
+  }, [refresh, refreshCcdSessions, refreshHealth, refreshSettings]);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(''), 4000); return () => clearTimeout(timer); }, [toast]);
   useEffect(() => {
     function key(event: KeyboardEvent) {
@@ -564,7 +593,7 @@ function MainApp() {
     );
   }
 
-  return <div className={`app-shell ${view === 'inbox' ? 'is-inbox' : ''}`}>
+  return <div className={`app-shell ${view === 'inbox' || view === 'sessions' ? 'is-inbox' : ''}`}>
     <header className="app-header">
       <div className="header-left">
         <div className="brand">
@@ -652,6 +681,17 @@ function MainApp() {
       <nav className="header-nav" aria-label="主视图切换">
         <button
           type="button"
+          className={view === 'sessions' ? 'on' : ''}
+          aria-current={view === 'sessions' ? 'page' : undefined}
+          onClick={() => switchView('sessions')}
+        >
+          会话
+          {(ccdSessions?.count ?? 0) > 0 && (
+            <span className="nav-count">{ccdSessions!.count}</span>
+          )}
+        </button>
+        <button
+          type="button"
           className={view === 'inbox' ? 'on' : ''}
           aria-current={view === 'inbox' ? 'page' : undefined}
           onClick={() => switchView('inbox')}
@@ -723,6 +763,8 @@ function MainApp() {
         onRefreshHealth={() => refreshHealth(true)}
         notify={setToast}
       />
+    ) : view === 'sessions' ? (
+      <SessionsForest snapshot={ccdSessions} loaded={ccdLoaded} />
     ) : view === 'inbox' ? (
       <MailInbox
         tasks={board.tasks}

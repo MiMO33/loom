@@ -1,12 +1,12 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, Check, ChevronDown, ExternalLink, Folder, FolderOpen, LoaderCircle, Play, Plus, RefreshCw, RotateCw, Send, Settings as SettingsIcon, Square, X } from 'lucide-react';
-import type { Board, FeishuTasksSnapshot, Health, Mode, Session, Settings, Task, TaskStatus, Tool } from '../shared/types';
+import type { Board, CcdSessionNode, CcdSessionsSnapshot, FeishuTasksSnapshot, Health, Mode, Session, Settings, Task, TaskStatus, Tool } from '../shared/types';
 import { ALL_TOOLS, DEFAULT_ARCHIVE_PATH, toolLabels } from '../shared/types';
 import { api, applyThemeAndZoom, chooseFolder, fitPanel, hidePanel, openExternal, openMainFromPanel, post, selectProject, shortPath } from './api';
 import { ToolMark } from './components';
 import { composeOptionReply, getMailBadge, latestAssistantMessage } from './mail';
 
-type PanelTab = 'inbox' | 'board' | 'tasks' | 'preview';
+type PanelTab = 'sessions' | 'inbox' | 'board' | 'tasks' | 'preview';
 type PreviewStatus = 'idle' | 'loading' | 'ready' | 'offline';
 type PanelTheme = NonNullable<Settings['theme']>;
 type ModePreset = 'oneshot' | 'headless' | 'tmux';
@@ -52,18 +52,18 @@ function trackerDotClass(status: string): string {
 
 function initialPanelTab(): PanelTab {
   const param = new URLSearchParams(window.location.search).get('tab');
-  if (param === 'inbox' || param === 'board' || param === 'tasks' || param === 'preview') {
+  if (param === 'sessions' || param === 'inbox' || param === 'board' || param === 'tasks' || param === 'preview') {
     return param;
   }
   try {
     const saved = localStorage.getItem('loom.panelTab');
-    if (saved === 'inbox' || saved === 'board' || saved === 'tasks' || saved === 'preview') {
+    if (saved === 'sessions' || saved === 'inbox' || saved === 'board' || saved === 'tasks' || saved === 'preview') {
       return saved;
     }
   } catch {
     // ignore storage errors
   }
-  return 'inbox';
+  return 'sessions';
 }
 
 function initialPanelCompose(): boolean {
@@ -98,7 +98,10 @@ export function TrayPanel() {
   const [spinning, setSpinning] = useState(false);
   const [busyTaskId, setBusyTaskId] = useState<string>();
   const [expandedId, setExpandedId] = useState<string>();
+  const [expandedSessionId, setExpandedSessionId] = useState<string>();
   const [expandedTrackerId, setExpandedTrackerId] = useState<string>();
+  const [ccdSessions, setCcdSessions] = useState<CcdSessionsSnapshot | null>(null);
+  const [ccdLoaded, setCcdLoaded] = useState(false);
   const [feishuTasks, setFeishuTasks] = useState<FeishuTasksSnapshot | null>(null);
   const [feishuLoaded, setFeishuLoaded] = useState(false);
   const [selectedOptionKey, setSelectedOptionKey] = useState<string | null>(null);
@@ -121,6 +124,7 @@ export function TrayPanel() {
   const previewStatusRef = useRef<PreviewStatus>('idle');
   const previewTimerRef = useRef<number | undefined>(undefined);
   const tabRef = useRef<PanelTab>(tab);
+  const ccdSigRef = useRef('');
   const themeRef = useRef<PanelTheme>(board.settings?.theme || 'system');
 
   previewStatusRef.current = previewStatus;
@@ -157,6 +161,21 @@ export function TrayPanel() {
     } catch {
       setConnected(false);
       setLoaded(true);
+    }
+  }, []);
+
+  const refreshCcdSessions = useCallback(async () => {
+    try {
+      const data = await api<CcdSessionsSnapshot>('/ccd-sessions');
+      const sig = JSON.stringify(data.trees);
+      if (sig !== ccdSigRef.current) {
+        ccdSigRef.current = sig;
+        setCcdSessions(data);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setCcdLoaded(true);
     }
   }, []);
 
@@ -207,7 +226,10 @@ export function TrayPanel() {
     const startPoll = () => {
       if (poll !== undefined) return;
       poll = window.setInterval(() => {
-        if (!document.hidden) void refresh();
+        if (!document.hidden) {
+          void refresh();
+          void refreshCcdSessions();
+        }
       }, 2500);
     };
     const stopPoll = () => {
@@ -218,6 +240,7 @@ export function TrayPanel() {
     };
 
     void refresh();
+    void refreshCcdSessions();
     void refreshFeishuTasks(false);
     if (!document.hidden) startPoll();
 
@@ -226,12 +249,14 @@ export function TrayPanel() {
         stopPoll();
       } else {
         void refresh();
+        void refreshCcdSessions();
         if (tabRef.current === 'tasks') void refreshFeishuTasks(false);
         startPoll();
       }
     };
     const onShown = () => {
       void refresh();
+      void refreshCcdSessions();
       void refreshFeishuTasks(false);
       startPoll();
       if (previewStatusRef.current === 'ready') {
@@ -242,13 +267,14 @@ export function TrayPanel() {
     };
     const onDevReload = () => {
       void refresh();
+      void refreshCcdSessions();
       void refreshFeishuTasks(false);
     };
     const onPanelTab = (event: Event) => {
       const next = (event as CustomEvent<{ tab?: string }>).detail?.tab;
       if (next === 'compose') {
         openComposer();
-      } else if (next === 'inbox' || next === 'board' || next === 'tasks' || next === 'preview') {
+      } else if (next === 'sessions' || next === 'inbox' || next === 'board' || next === 'tasks' || next === 'preview') {
         selectTab(next);
       }
     };
@@ -279,7 +305,7 @@ export function TrayPanel() {
       window.removeEventListener('loom:panel-tab', onPanelTab);
       window.removeEventListener('loom:settings-changed', onSettingsChanged);
     };
-  }, [refresh, refreshFeishuTasks, selectTab, openComposer, sendPreviewMessage]);
+  }, [refresh, refreshCcdSessions, refreshFeishuTasks, selectTab, openComposer, sendPreviewMessage]);
 
   useEffect(() => {
     if (!composing && tab === 'tasks') {
@@ -379,6 +405,8 @@ export function TrayPanel() {
           setExpandedId(undefined);
           setSelectedOptionKey(null);
           setReplyText('');
+        } else if (tab === 'sessions' && expandedSessionId) {
+          setExpandedSessionId(undefined);
         } else if (tab === 'tasks' && expandedTrackerId) {
           setExpandedTrackerId(undefined);
         } else {
@@ -401,15 +429,16 @@ export function TrayPanel() {
         return;
       }
       if (!event.metaKey && !event.ctrlKey && !event.altKey) {
-        if (event.key === '1') selectTab('inbox');
-        else if (event.key === '2') selectTab('board');
-        else if (event.key === '3') selectTab('tasks');
-        else if (event.key === '4') selectTab('preview');
+        if (event.key === '1') selectTab('sessions');
+        else if (event.key === '2') selectTab('inbox');
+        else if (event.key === '3') selectTab('board');
+        else if (event.key === '4') selectTab('tasks');
+        else if (event.key === '5') selectTab('preview');
       }
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectTab, openComposer, composing, expandedId, expandedTrackerId, tab]);
+  }, [selectTab, openComposer, composing, expandedId, expandedSessionId, expandedTrackerId, tab]);
 
   const inboxTasks = useMemo(() => {
     const waiting = board.tasks.filter(t => t.status === 'waiting');
@@ -502,7 +531,7 @@ export function TrayPanel() {
     const ro = new ResizeObserver(() => reportHeight());
     ro.observe(target);
     return () => ro.disconnect();
-  }, [reportHeight, composing, tab, inboxTasks.length, visibleBoardTasks.length, loaded, previewContentHeight, previewStatus, expandedId, expandedTrackerId, feishuLoaded, feishuTasks, composeError, draftProjectDir, draftTool]);
+  }, [reportHeight, composing, tab, inboxTasks.length, visibleBoardTasks.length, loaded, previewContentHeight, previewStatus, expandedId, expandedSessionId, expandedTrackerId, ccdLoaded, ccdSessions, feishuLoaded, feishuTasks, composeError, draftProjectDir, draftTool]);
 
   function toggleExpand(taskId: string) {
     setExpandedId(prev => (prev === taskId ? undefined : taskId));
@@ -520,6 +549,8 @@ export function TrayPanel() {
           setPreviewMounted(true);
           setPreviewKey(k => k + 1);
         }
+      } else if (tab === 'sessions') {
+        await refreshCcdSessions();
       } else if (tab === 'tasks') {
         await refreshFeishuTasks(true);
       } else {
@@ -707,7 +738,7 @@ export function TrayPanel() {
             className="panel-icon-btn"
             title="在浏览器中打开 Loom"
             aria-label="在浏览器中打开 Loom"
-            onClick={() => void openMainFromPanel({ view: tab === 'board' ? 'board' : 'inbox' })}
+            onClick={() => void openMainFromPanel({ view: tab === 'board' ? 'board' : tab === 'inbox' ? 'inbox' : '' })}
           >
             <ExternalLink size={13.5} />
           </button>
@@ -724,6 +755,16 @@ export function TrayPanel() {
       </header>
 
       <nav className="ptabs" ref={tabsRef} role="tablist" aria-label="状态栏分栏">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={!composing && tab === 'sessions'}
+          className={!composing && tab === 'sessions' ? 'on' : ''}
+          onClick={() => selectTab('sessions')}
+        >
+          <span>会话</span>
+          {(ccdSessions?.count ?? 0) > 0 && <em>{ccdSessions!.count}</em>}
+        </button>
         <button
           type="button"
           role="tab"
@@ -959,6 +1000,83 @@ export function TrayPanel() {
             </div>
           </div>
         )}
+        {!composing && tab === 'sessions' && (
+          <div className="panel-scroll">
+            <div className="panel-measure" ref={contentRef}>
+              {!ccdLoaded ? (
+                <div className="panel-empty">
+                  <LoaderCircle size={16} className="spin" />
+                  <span>加载中…</span>
+                </div>
+              ) : !(ccdSessions?.trees?.length) ? (
+                <div className="panel-card panel-empty-card">
+                  <p>暂无未归档会话</p>
+                </div>
+              ) : (
+                <div className="panel-session-forest">
+                  {ccdSessions.trees.map(root => {
+                    const renderNode = (node: CcdSessionNode, depth: number): ReactNode => {
+                      const isExpanded = expandedSessionId === node.id;
+                      return (
+                        <div key={node.id} className="panel-session-node">
+                          <button
+                            type="button"
+                            className={`panel-session-row ${isExpanded ? 'is-open' : ''}`}
+                            style={{ paddingLeft: 10 + depth * 14 }}
+                            onClick={() =>
+                              setExpandedSessionId(prev => (prev === node.id ? undefined : node.id))
+                            }
+                          >
+                            <i className={`st-dot ${node.state === 'working' ? 'working' : 'idle'}`} />
+                            {node.edgeLabel && <span className="panel-session-edge">{node.edgeLabel}</span>}
+                            <span className="panel-session-title">{node.title}</span>
+                          </button>
+                          {isExpanded && (
+                            <div className="panel-session-detail" style={{ marginLeft: 10 + depth * 14 }}>
+                              <div className="panel-session-kv">
+                                <span>总目标</span>
+                                <p>{node.overallGoal}</p>
+                              </div>
+                              <div className="panel-session-kv">
+                                <span>当前目标</span>
+                                <p>{node.currentGoal}</p>
+                              </div>
+                              <div className="panel-session-kv">
+                                <span>最后回复</span>
+                                <p>{node.lastReply || '暂无回复'}</p>
+                              </div>
+                              <div className="panel-session-foot">
+                                <button
+                                  type="button"
+                                  className="panel-link-btn"
+                                  onClick={() =>
+                                    void openExternal(node.link)
+                                      .then(() => hidePanel().catch(() => undefined))
+                                      .catch(err => setToast((err as Error).message || '无法打开会话'))
+                                  }
+                                >
+                                  <span>打开会话</span>
+                                  <ArrowUpRight size={11.5} />
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                          {(node.children || []).map(child => renderNode(child, depth + 1))}
+                        </div>
+                      );
+                    };
+                    return (
+                      <div key={root.id} className="panel-card panel-session-tree">
+                        {renderNode(root, 0)}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {!composing && tab === 'inbox' && (
           <div className="panel-scroll">
             <div className="panel-measure" ref={contentRef}>

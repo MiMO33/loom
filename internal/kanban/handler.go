@@ -124,6 +124,11 @@ func validateModeValue(m Mode) bool {
 func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 	mux := http.NewServeMux()
 
+	mux.HandleFunc("GET /api/ccd-sessions", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, ReadCcdSessions())
+	})
+
 	mux.HandleFunc("GET /api/board", func(w http.ResponseWriter, r *http.Request) {
 		manager.Lock()
 		board := Board{
@@ -1368,10 +1373,11 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 			writeErr(w, Fail("URL 无效", http.StatusBadRequest))
 			return
 		}
-		// 仅允许打开带有效主机的 http / https 链接，阻止 file:// 等本地 scheme。
+		// 仅允许打开带有效主机的 http / https 或 claude://claude.ai 链接，阻止 file:// 等本地 scheme。
 		parsed, err := url.Parse(strings.TrimSpace(in.URL))
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-			writeErr(w, Fail("仅支持打开 http 或 https 链接", http.StatusBadRequest))
+		allowedScheme := parsed != nil && (parsed.Scheme == "http" || parsed.Scheme == "https" || (parsed.Scheme == "claude" && parsed.Host == "claude.ai"))
+		if err != nil || !allowedScheme || parsed.Host == "" {
+			writeErr(w, Fail("仅支持打开 http、https 或 claude://claude.ai 链接", http.StatusBadRequest))
 			return
 		}
 		targetURL := parsed.String()

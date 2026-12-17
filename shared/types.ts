@@ -187,6 +187,12 @@ export interface FeishuTasksSnapshot {
   todos: FeishuTodoTask[];
 }
 
+export interface CcdSessionPreview {
+  id: string;
+  title: string;
+  url: string;
+}
+
 export interface CcdSessionNode {
   id: string;
   title: string;
@@ -201,6 +207,7 @@ export interface CcdSessionNode {
   currentGoal: string;
   lastReply: string;
   lastError?: string;
+  previews?: CcdSessionPreview[];
   children: CcdSessionNode[];
 }
 

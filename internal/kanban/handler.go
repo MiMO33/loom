@@ -167,6 +167,21 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 		writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
 	})
 
+	mux.HandleFunc("POST /api/preview-hub/delete", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := decodeBody(r, &in); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if err := DeletePreviewHubItem(in.ID); err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
 	mux.HandleFunc("GET /api/board", func(w http.ResponseWriter, r *http.Request) {
 		manager.Lock()
 		board := Board{

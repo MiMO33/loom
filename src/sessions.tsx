@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Archive, ArrowLeft, ArrowUpRight, LoaderCircle, Send } from 'lucide-react';
-import type { CcdSessionNode, CcdSessionsSnapshot } from '../shared/types';
+import { Archive, ArrowLeft, ArrowUpRight, Globe, LoaderCircle, Send } from 'lucide-react';
+import type { CcdSessionNode, CcdSessionPreview, CcdSessionsSnapshot } from '../shared/types';
 import { openExternal, post } from './api';
 import { Markdown } from './components';
 
@@ -42,7 +42,7 @@ interface TreeRowProps {
   onToggle: (id: string) => void;
   onSelect: (id: string) => void;
   onArchive: (node: CcdSessionNode) => void;
-  onHover: (id: string | null) => void;
+  onHover: (id: string | null, el?: HTMLElement | null) => void;
 }
 
 function SessionTreeRow({
@@ -72,7 +72,7 @@ function SessionTreeRow({
   }, [root, collapsed]);
 
   const layoutKey = useMemo(
-    () => visibleNodes.map(n => `${n.id}:${n.title}:${n.currentGoal}:${n.state}`).join('|'),
+    () => visibleNodes.map(n => `${n.id}:${n.title}:${n.currentGoal}:${n.state}:${n.previews?.length ?? 0}`).join('|'),
     [visibleNodes],
   );
 
@@ -230,7 +230,7 @@ function SessionTreeRow({
                 e.stopPropagation();
                 onSelect(node.id);
               }}
-              onMouseEnter={() => onHover(node.id)}
+              onMouseEnter={e => onHover(node.id, e.currentTarget)}
               onMouseLeave={() => onHover(null)}
               onKeyDown={e => {
                 if (e.key === 'Enter' || e.key === ' ') {
@@ -262,6 +262,12 @@ function SessionTreeRow({
               </div>
               <div className="st-node-title">{node.title}</div>
               <div className="st-node-goal">{node.currentGoal}</div>
+              {(node.previews?.length ?? 0) > 0 && (
+                <div className="st-node-previews-badge">
+                  <Globe size={11.5} />
+                  <span>{node.previews!.length} 个预览网页</span>
+                </div>
+              )}
 
               {hasChildren && (
                 <button
@@ -294,12 +300,20 @@ export function SessionsForest({ snapshot, loaded, refresh }: SessionsForestProp
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [popover, setPopover] = useState<{
+    nodeId: string;
+    left: number;
+    top: number;
+    above: boolean;
+  } | null>(null);
+  const [deletingPreviewId, setDeletingPreviewId] = useState<string | null>(null);
   const [replyText, setReplyText] = useState('');
   const [sending, setSending] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const [actionError, setActionError] = useState('');
   const [undoArchived, setUndoArchived] = useState<{ id: string; title: string } | null>(null);
   const undoTimerRef = useRef<number | undefined>(undefined);
+  const popoverHideRef = useRef<number | undefined>(undefined);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const trees = snapshot?.trees ?? [];
@@ -344,7 +358,65 @@ export function SessionsForest({ snapshot, loaded, refresh }: SessionsForestProp
 
   useEffect(() => () => {
     if (undoTimerRef.current !== undefined) window.clearTimeout(undoTimerRef.current);
+    if (popoverHideRef.current !== undefined) window.clearTimeout(popoverHideRef.current);
   }, []);
+
+  const cancelPopoverHide = useCallback(() => {
+    if (popoverHideRef.current !== undefined) {
+      window.clearTimeout(popoverHideRef.current);
+      popoverHideRef.current = undefined;
+    }
+  }, []);
+
+  const schedulePopoverHide = useCallback(() => {
+    cancelPopoverHide();
+    popoverHideRef.current = window.setTimeout(() => {
+      setPopover(null);
+      setHoveredId(null);
+    }, 180);
+  }, [cancelPopoverHide]);
+
+  const handleNodeHover = useCallback(
+    (id: string | null, el?: HTMLElement | null) => {
+      if (!id) {
+        schedulePopoverHide();
+        return;
+      }
+      cancelPopoverHide();
+      setHoveredId(id);
+      const node = nodeIndex.get(id);
+      if (node && node.previews && node.previews.length > 0 && el) {
+        const rect = el.getBoundingClientRect();
+        const estHeight = Math.min(240, node.previews.length * 52 + 16);
+        const spaceBelow = window.innerHeight - rect.bottom;
+        const above = spaceBelow < estHeight + 16 && rect.top > estHeight + 16;
+        const popW = 340;
+        const left = Math.max(12, Math.min(rect.left, window.innerWidth - popW - 12));
+        const top = above ? rect.top - 6 : rect.bottom + 6;
+        setPopover({ nodeId: id, left, top, above });
+      } else {
+        setPopover(null);
+      }
+    },
+    [nodeIndex, cancelPopoverHide, schedulePopoverHide],
+  );
+
+  const deletePreview = useCallback(
+    async (preview: CcdSessionPreview) => {
+      if (!preview.id || deletingPreviewId) return;
+      setDeletingPreviewId(preview.id);
+      setActionError('');
+      try {
+        await post('/preview-hub/delete', { id: preview.id });
+        await refresh();
+      } catch (err) {
+        setActionError((err as Error).message || '删除网页失败');
+      } finally {
+        setDeletingPreviewId(null);
+      }
+    },
+    [deletingPreviewId, refresh],
+  );
 
   const activeIds = useMemo(() => {
     if (!hoveredId || !nodeIndex.has(hoveredId)) return null;
@@ -488,6 +560,37 @@ export function SessionsForest({ snapshot, loaded, refresh }: SessionsForestProp
               </div>
             )}
 
+            {(selectedNode.previews?.length ?? 0) > 0 && (
+              <section className="st-reader-previews" aria-label="附着网页">
+                {selectedNode.previews!.map(pv => (
+                  <div key={pv.id} className="st-preview-row">
+                    <span className="st-preview-dot" aria-hidden="true" />
+                    <a
+                      className="st-preview-main"
+                      href={pv.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={e => {
+                        e.preventDefault();
+                        void openExternal(pv.url).catch(() => window.open(pv.url, '_blank', 'noopener'));
+                      }}
+                    >
+                      <span className="st-preview-title">{pv.title}</span>
+                      <span className="st-preview-url">{pv.url}</span>
+                    </a>
+                    <button
+                      type="button"
+                      className="st-preview-del"
+                      disabled={deletingPreviewId === pv.id}
+                      onClick={() => void deletePreview(pv)}
+                    >
+                      删除
+                    </button>
+                  </div>
+                ))}
+              </section>
+            )}
+
             <div className="st-goals-grid">
               <section className="st-goal-card">
                 <div className="st-section-label">总目标</div>
@@ -559,8 +662,14 @@ export function SessionsForest({ snapshot, loaded, refresh }: SessionsForestProp
     );
   }
 
+  const popoverNode = popover ? nodeIndex.get(popover.nodeId) || null : null;
+  const popoverPreviews = popoverNode?.previews ?? [];
+
   return (
-    <div className="st-viewport">
+    <div
+      className="st-viewport"
+      onScroll={() => setPopover(null)}
+    >
       <main className="st-forest" aria-label="未归档会话关系列表">
         {actionError && (
           <div className="st-reader-error" role="alert">
@@ -577,13 +686,56 @@ export function SessionsForest({ snapshot, loaded, refresh }: SessionsForestProp
               collapsed={collapsed}
               activeIds={activeIds}
               onToggle={toggleNode}
-              onSelect={setSelectedId}
+              onSelect={id => {
+                setPopover(null);
+                setSelectedId(id);
+              }}
               onArchive={node => void archiveNode(node)}
-              onHover={setHoveredId}
+              onHover={handleNodeHover}
             />
           ))
         )}
       </main>
+
+      {popover && popoverPreviews.length > 0 && (
+        <div
+          className={`st-preview-popover ${popover.above ? 'is-above' : ''}`}
+          style={{ left: popover.left, top: popover.top }}
+          onMouseEnter={cancelPopoverHide}
+          onMouseLeave={schedulePopoverHide}
+          onClick={e => e.stopPropagation()}
+        >
+          {popoverPreviews.map(pv => (
+            <div key={pv.id} className="st-preview-row">
+              <span className="st-preview-dot" aria-hidden="true" />
+              <a
+                className="st-preview-main"
+                href={pv.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={e => {
+                  e.preventDefault();
+                  void openExternal(pv.url).catch(() => window.open(pv.url, '_blank', 'noopener'));
+                }}
+              >
+                <span className="st-preview-title" title={pv.title}>{pv.title}</span>
+                <span className="st-preview-url" title={pv.url}>{pv.url}</span>
+              </a>
+              <button
+                type="button"
+                className="st-preview-del"
+                disabled={deletingPreviewId === pv.id}
+                onClick={e => {
+                  e.stopPropagation();
+                  void deletePreview(pv);
+                }}
+              >
+                删除
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
       {undoArchived && (
         <div className="st-undo-toast" role="status">

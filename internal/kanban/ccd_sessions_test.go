@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestReadCcdSessionsFrom_BuildsMultiTreeForest(t *testing.T) {
@@ -83,8 +84,26 @@ func TestReadCcdSessionsFrom_BuildsMultiTreeForest(t *testing.T) {
 		`{"type":"user","message":{"role":"user","content":"<system-reminder>ignore</system-reminder>\n梳理多模态架构并拆子任务"}}`+"\n"+
 			`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"已完成架构梳理并派发子会话。"}]}}`+"\n"+
 			`{"type":"user","message":{"role":"user","content":"确认上线配置"}}`+"\n"+
-			`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"生产密钥已写入并验证通过。"}]}}`+"\n",
+			`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"生产密钥已写入并验证通过，预览页 http://127.0.0.1:9016/demo-report.html。"}]}}`+"\n",
 	)
+
+	origFetch := previewHubFetchFn
+	previewHubFetchFn = func() []previewHubItem {
+		return []previewHubItem{
+			{ID: "demo-1", Title: "Demo 报告", URL: "http://127.0.0.1:9016/demo-report.html", Cwd: "/tmp/repo", Online: true},
+		}
+	}
+	previewHubMu.Lock()
+	previewHubItems = nil
+	previewHubFetched = time.Time{}
+	previewHubMu.Unlock()
+	t.Cleanup(func() {
+		previewHubFetchFn = origFetch
+		previewHubMu.Lock()
+		previewHubItems = nil
+		previewHubFetched = time.Time{}
+		previewHubMu.Unlock()
+	})
 
 	snap := readCcdSessionsFrom(filepath.Join(tmp, "sessions"), filepath.Join(tmp, "projects"))
 	if snap.Count != 4 {
@@ -104,8 +123,11 @@ func TestReadCcdSessionsFrom_BuildsMultiTreeForest(t *testing.T) {
 	if rootA.CurrentGoal != "确认上线配置" {
 		t.Fatalf("unexpected currentGoal: %q", rootA.CurrentGoal)
 	}
-	if rootA.LastReply != "生产密钥已写入并验证通过。" {
+	if rootA.LastReply != "生产密钥已写入并验证通过，预览页 http://127.0.0.1:9016/demo-report.html。" {
 		t.Fatalf("unexpected lastReply: %q", rootA.LastReply)
+	}
+	if len(rootA.Previews) != 1 || rootA.Previews[0].ID != "demo-1" {
+		t.Fatalf("expected 1 attached preview on rootA, got %+v", rootA.Previews)
 	}
 	if len(rootA.Children) != 1 || rootA.Children[0].ID != "local_child_a1" {
 		t.Fatalf("expected child_a1 under root_a, got %+v", rootA.Children)

@@ -17,21 +17,28 @@ import (
 	"time"
 )
 
+type CcdSessionPreview struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	URL   string `json:"url"`
+}
+
 type CcdSessionNode struct {
-	ID          string            `json:"id"`
-	Title       string            `json:"title"`
-	State       string            `json:"state"` // "working" | "idle"
-	EdgeLabel   string            `json:"edgeLabel,omitempty"`
-	Relation    string            `json:"relation"`
-	Repo        string            `json:"repo"`
-	Cwd         string            `json:"cwd,omitempty"`
-	UpdatedAt   int64             `json:"updatedAt"`
-	Link        string            `json:"link"`
-	OverallGoal string            `json:"overallGoal"`
-	CurrentGoal string            `json:"currentGoal"`
-	LastReply   string            `json:"lastReply"`
-	LastError   string            `json:"lastError,omitempty"`
-	Children    []*CcdSessionNode `json:"children"`
+	ID          string              `json:"id"`
+	Title       string              `json:"title"`
+	State       string              `json:"state"` // "working" | "idle"
+	EdgeLabel   string              `json:"edgeLabel,omitempty"`
+	Relation    string              `json:"relation"`
+	Repo        string              `json:"repo"`
+	Cwd         string              `json:"cwd,omitempty"`
+	UpdatedAt   int64               `json:"updatedAt"`
+	Link        string              `json:"link"`
+	OverallGoal string              `json:"overallGoal"`
+	CurrentGoal string              `json:"currentGoal"`
+	LastReply   string              `json:"lastReply"`
+	LastError   string              `json:"lastError,omitempty"`
+	Previews    []CcdSessionPreview `json:"previews,omitempty"`
+	Children    []*CcdSessionNode   `json:"children"`
 }
 
 type CcdSessionsSnapshot struct {
@@ -78,6 +85,7 @@ type cachedTranscript struct {
 	currentGoal string
 	activePlan  string
 	lastReply   string
+	urlTokens   map[string]bool
 }
 
 type ccdActiveRun struct {
@@ -97,11 +105,26 @@ var (
 	ccdFileMu  sync.Mutex
 
 	reValidCcdID     = regexp.MustCompile(`^local_[a-zA-Z0-9_-]{4,80}$`)
+	reLocalURL       = regexp.MustCompile(`https?://(?:127\.0\.0\.1|localhost):\d+[^\s"'<>)\]` + "`" + `]*`)
+	reHTMLFilename   = regexp.MustCompile(`[A-Za-z0-9._-]+\.html?`)
 	reSystemReminder = regexp.MustCompile(`(?s)<system-reminder>.*?</system-reminder>`)
 	reTaskNotif      = regexp.MustCompile(`(?s)<task-notification>.*?</task-notification>`)
 	rePastedOpen     = regexp.MustCompile(`<pasted_content[^>]*>`)
 	rePastedClose    = regexp.MustCompile(`</pasted_content[^>]*>`)
+
+	previewHubMu       sync.Mutex
+	previewHubItems    []previewHubItem
+	previewHubFetched  time.Time
+	previewHubFetchFn  = fetchPreviewHubItems
 )
+
+type previewHubItem struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	URL    string `json:"url"`
+	Cwd    string `json:"cwd"`
+	Online bool   `json:"online"`
+}
 
 // ReadCcdSessions scans Claude Desktop local unarchived sessions and builds their relationship trees.
 func ReadCcdSessions() CcdSessionsSnapshot {
@@ -164,6 +187,7 @@ func readCcdSessionsFrom(sessionsRoot, projectsRoot string) CcdSessionsSnapshot 
 		}
 	}
 
+	transcriptTokens := make(map[string]map[string]bool, len(records))
 	for id, rec := range records {
 		isFork := edgeLabelOf[id] == "fork"
 		state := "idle"
@@ -185,6 +209,7 @@ func readCcdSessionsFrom(sessionsRoot, projectsRoot string) CcdSessionsSnapshot 
 		ccdRunMu.Unlock()
 
 		summary := loadTranscriptSummary(projectsRoot, rec, isFork)
+		transcriptTokens[id] = summary.urlTokens
 
 		title := strings.TrimSpace(rec.Title)
 		if title == "" {
@@ -238,6 +263,8 @@ func readCcdSessionsFrom(sessionsRoot, projectsRoot string) CcdSessionsSnapshot 
 			Children:    []*CcdSessionNode{},
 		}
 	}
+
+	attachPreviewHubItems(nodes, records, transcriptTokens, getCachedPreviewHubItems())
 
 	var roots []*CcdSessionNode
 	for id, node := range nodes {
@@ -440,7 +467,7 @@ func loadTranscriptSummary(projectsRoot string, rec *ccdSessionRecord, isFork bo
 	}
 	ccdCacheMu.Unlock()
 
-	overall, current, activePlan, reply := parseTranscriptSummary(path, st.Size(), isFork)
+	overall, current, activePlan, reply, urlTokens := parseTranscriptSummary(path, st.Size(), isFork)
 	out := cachedTranscript{
 		path:        path,
 		modTimeNano: st.ModTime().UnixNano(),
@@ -449,6 +476,7 @@ func loadTranscriptSummary(projectsRoot string, rec *ccdSessionRecord, isFork bo
 		currentGoal: current,
 		activePlan:  activePlan,
 		lastReply:   reply,
+		urlTokens:   urlTokens,
 	}
 
 	ccdCacheMu.Lock()
@@ -457,10 +485,11 @@ func loadTranscriptSummary(projectsRoot string, rec *ccdSessionRecord, isFork bo
 	return out
 }
 
-func parseTranscriptSummary(path string, fileSize int64, isFork bool) (overallGoal, currentGoal, activePlan, lastReply string) {
+func parseTranscriptSummary(path string, fileSize int64, isFork bool) (overallGoal, currentGoal, activePlan, lastReply string, urlTokens map[string]bool) {
+	urlTokens = map[string]bool{}
 	f, err := os.Open(path)
 	if err != nil {
-		return "", "", "", ""
+		return "", "", "", "", urlTokens
 	}
 	defer f.Close()
 
@@ -469,23 +498,37 @@ func parseTranscriptSummary(path string, fileSize int64, isFork bool) (overallGo
 		overallGoal = scanFirstUserGoal(f, 512*1024)
 	}
 
-	// 2. Scan tail (last 512 KB) for currentGoal, active plan step, fork prompt, and last assistant reply.
+	// 2. Scan tail (last 512 KB) for currentGoal, active plan step, fork prompt, URLs, and last assistant reply.
 	const tailWindow int64 = 512 * 1024
 	offset := int64(0)
 	if fileSize > tailWindow {
 		offset = fileSize - tailWindow
 	}
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return overallGoal, "", "", ""
+		return overallGoal, "", "", "", urlTokens
 	}
 	tailBytes, err := io.ReadAll(f)
 	if err != nil {
-		return overallGoal, "", "", ""
+		return overallGoal, "", "", "", urlTokens
 	}
 	tailStr := string(tailBytes)
 	if offset > 0 {
 		if nl := strings.IndexByte(tailStr, '\n'); nl >= 0 {
 			tailStr = tailStr[nl+1:]
+		}
+	}
+
+	// Extract local preview URLs and .html filenames mentioned in the recent transcript.
+	for _, u := range reLocalURL.FindAllString(tailStr, -1) {
+		norm := normalizePreviewURL(u)
+		if norm != "" {
+			urlTokens[norm] = true
+		}
+	}
+	for _, fn := range reHTMLFilename.FindAllString(tailStr, -1) {
+		lower := strings.ToLower(fn)
+		if lower != "index.html" && lower != "index.htm" {
+			urlTokens["file:"+lower] = true
 		}
 	}
 
@@ -548,7 +591,182 @@ func parseTranscriptSummary(path string, fileSize int64, isFork bool) (overallGo
 	}
 	activePlan = activePlanStep
 	lastReply = truncateRunes(latestAssistant, 12000)
-	return overallGoal, currentGoal, activePlan, lastReply
+	return overallGoal, currentGoal, activePlan, lastReply, urlTokens
+}
+
+func normalizePreviewURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimRight(s, ".,;:!?\"'`)]}>\\")
+	s = strings.Replace(s, "://localhost:", "://127.0.0.1:", 1)
+	s = strings.TrimRight(s, "/")
+	return strings.ToLower(s)
+}
+
+func previewURLFilename(raw string) string {
+	norm := normalizePreviewURL(raw)
+	if idx := strings.IndexByte(norm, '?'); idx >= 0 {
+		norm = norm[:idx]
+	}
+	if idx := strings.IndexByte(norm, '#'); idx >= 0 {
+		norm = norm[:idx]
+	}
+	base := filepath.Base(norm)
+	if (strings.HasSuffix(base, ".html") || strings.HasSuffix(base, ".htm")) && base != "index.html" && base != "index.htm" {
+		return "file:" + base
+	}
+	return ""
+}
+
+func getCachedPreviewHubItems() []previewHubItem {
+	previewHubMu.Lock()
+	if time.Since(previewHubFetched) < 4*time.Second && previewHubItems != nil {
+		out := append([]previewHubItem(nil), previewHubItems...)
+		previewHubMu.Unlock()
+		return out
+	}
+	fn := previewHubFetchFn
+	previewHubMu.Unlock()
+
+	items := fn()
+	previewHubMu.Lock()
+	previewHubItems = items
+	previewHubFetched = time.Now()
+	previewHubMu.Unlock()
+	return items
+}
+
+func fetchPreviewHubItems() []previewHubItem {
+	client := &http.Client{Timeout: 800 * time.Millisecond}
+	resp, err := client.Get("http://127.0.0.1:9000/api/items")
+	if err != nil {
+		return []previewHubItem{}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return []previewHubItem{}
+	}
+	var body struct {
+		Items []previewHubItem `json:"items"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body); err != nil {
+		return []previewHubItem{}
+	}
+	out := make([]previewHubItem, 0, len(body.Items))
+	for _, it := range body.Items {
+		if !it.Online || it.URL == "" {
+			continue
+		}
+		norm := normalizePreviewURL(it.URL)
+		// Skip Loom itself so it does not attach to unrelated sessions.
+		if norm == "http://127.0.0.1:4310" || strings.HasPrefix(norm, "http://127.0.0.1:4310/") {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+func attachPreviewHubItems(
+	nodes map[string]*CcdSessionNode,
+	records map[string]*ccdSessionRecord,
+	tokens map[string]map[string]bool,
+	items []previewHubItem,
+) {
+	if len(items) == 0 {
+		return
+	}
+
+	// Count how many unarchived sessions share each cwd so unique worktree cwds can be matched cleanly.
+	cwdSessions := map[string][]string{}
+	for id, rec := range records {
+		if c := strings.TrimRight(strings.TrimSpace(rec.Cwd), "/"); c != "" {
+			cwdSessions[c] = append(cwdSessions[c], id)
+		}
+	}
+
+	appendUnique := func(node *CcdSessionNode, item previewHubItem) {
+		for _, existing := range node.Previews {
+			if existing.ID == item.ID || normalizePreviewURL(existing.URL) == normalizePreviewURL(item.URL) {
+				return
+			}
+		}
+		title := strings.TrimSpace(item.Title)
+		if title == "" {
+			title = item.ID
+		}
+		node.Previews = append(node.Previews, CcdSessionPreview{
+			ID:    item.ID,
+			Title: title,
+			URL:   item.URL,
+		})
+	}
+
+	for _, item := range items {
+		normURL := normalizePreviewURL(item.URL)
+		fileKey := previewURLFilename(item.URL)
+		itemCwd := strings.TrimRight(strings.TrimSpace(item.Cwd), "/")
+
+		// 1. Exact URL or HTML filename match inside a session's transcript (prefer matching cwd if multiple).
+		var urlMatches []string
+		for id, tok := range tokens {
+			if tok[normURL] || (fileKey != "" && tok[fileKey]) {
+				urlMatches = append(urlMatches, id)
+			}
+		}
+		if len(urlMatches) > 0 {
+			var best []string
+			for _, id := range urlMatches {
+				if itemCwd != "" && strings.TrimRight(records[id].Cwd, "/") == itemCwd {
+					best = append(best, id)
+				}
+			}
+			if len(best) == 0 {
+				best = urlMatches
+			}
+			// Pick the most recently active matching session to avoid duplicate attachments across forked siblings.
+			sort.Slice(best, func(i, j int) bool {
+				return records[best[i]].LastActivityAt > records[best[j]].LastActivityAt
+			})
+			appendUnique(nodes[best[0]], item)
+			continue
+		}
+
+		// 2. Fallback: unique worktree/folder cwd match.
+		if itemCwd != "" {
+			if sids := cwdSessions[itemCwd]; len(sids) == 1 {
+				appendUnique(nodes[sids[0]], item)
+			}
+		}
+	}
+}
+
+// DeletePreviewHubItem removes a registered preview page from local preview-hub (:9000).
+func DeletePreviewHubItem(id string) error {
+	targetID := strings.TrimSpace(id)
+	if targetID == "" {
+		return Fail("缺少预览条目 ID", http.StatusBadRequest)
+	}
+	payload, _ := json.Marshal(map[string]string{"id": targetID})
+	req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:9000/api/delete", strings.NewReader(string(payload)))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Preview-Hub", "1")
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("无法连接 preview-hub：%w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("删除预览失败（HTTP %d）", resp.StatusCode)
+	}
+
+	previewHubMu.Lock()
+	previewHubFetched = time.Time{}
+	previewHubMu.Unlock()
+	return nil
 }
 
 func scanFirstUserGoal(f *os.File, maxBytes int64) string {

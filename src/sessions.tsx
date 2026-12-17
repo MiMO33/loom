@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { Archive, ArrowLeft, ArrowUpRight, LoaderCircle, Send } from 'lucide-react';
 import type { CcdSessionNode, CcdSessionsSnapshot } from '../shared/types';
-import { openExternal } from './api';
+import { openExternal, post } from './api';
+import { Markdown } from './components';
 
 interface LayoutBox {
   node: CcdSessionNode;
@@ -37,21 +38,20 @@ function formatTime(ms: number): string {
 interface TreeRowProps {
   root: CcdSessionNode;
   collapsed: Set<string>;
-  selectedId: string | null;
-  hoveredId: string | null;
   activeIds: Set<string> | null;
   onToggle: (id: string) => void;
   onSelect: (id: string) => void;
+  onArchive: (node: CcdSessionNode) => void;
   onHover: (id: string | null) => void;
 }
 
 function SessionTreeRow({
   root,
   collapsed,
-  selectedId,
   activeIds,
   onToggle,
   onSelect,
+  onArchive,
   onHover,
 }: TreeRowProps) {
   const nodeRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -210,7 +210,6 @@ function SessionTreeRow({
 
         {visibleNodes.map(node => {
           const pos = positions.get(node.id) || { x: 0, y: 0 };
-          const isSelected = selectedId === node.id;
           const isRelated = activeIds ? activeIds.has(node.id) : true;
           const isDimmed = Boolean(activeIds) && !isRelated;
           const hasChildren = Boolean(node.children?.length);
@@ -223,7 +222,7 @@ function SessionTreeRow({
                 if (el) nodeRefs.current.set(node.id, el);
                 else nodeRefs.current.delete(node.id);
               }}
-              className={`st-node ${isSelected ? 'selected' : ''} ${isDimmed ? 'dimmed' : ''}`}
+              className={`st-node ${isDimmed ? 'dimmed' : ''}`}
               style={{ left: pos.x, top: pos.y }}
               tabIndex={0}
               role="button"
@@ -245,7 +244,21 @@ function SessionTreeRow({
                   <i className={`st-dot ${node.state === 'working' ? 'working' : 'idle'}`} />
                   {node.state === 'working' ? '运行中' : '空闲'}
                 </span>
-                <span className="st-time">{formatTime(node.updatedAt)}</span>
+                <span className="st-node-top-right">
+                  <span className="st-time">{formatTime(node.updatedAt)}</span>
+                  <button
+                    type="button"
+                    className="st-node-archive"
+                    title="归档会话"
+                    aria-label={`归档 ${node.title}`}
+                    onClick={e => {
+                      e.stopPropagation();
+                      onArchive(node);
+                    }}
+                  >
+                    <Archive size={12} />
+                  </button>
+                </span>
               </div>
               <div className="st-node-title">{node.title}</div>
               <div className="st-node-goal">{node.currentGoal}</div>
@@ -274,12 +287,20 @@ function SessionTreeRow({
 interface SessionsForestProps {
   snapshot: CcdSessionsSnapshot | null;
   loaded: boolean;
+  refresh: () => Promise<void>;
 }
 
-export function SessionsForest({ snapshot, loaded }: SessionsForestProps) {
+export function SessionsForest({ snapshot, loaded, refresh }: SessionsForestProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [replyText, setReplyText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+  const [actionError, setActionError] = useState('');
+  const [undoArchived, setUndoArchived] = useState<{ id: string; title: string } | null>(null);
+  const undoTimerRef = useRef<number | undefined>(undefined);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const trees = snapshot?.trees ?? [];
 
@@ -295,7 +316,6 @@ export function SessionsForest({ snapshot, loaded }: SessionsForestProps) {
     return { nodeIndex: nMap, parentIndex: pMap };
   }, [trees]);
 
-  // If the selected session gets archived, close the drawer cleanly.
   useEffect(() => {
     if (selectedId && !nodeIndex.has(selectedId)) {
       setSelectedId(null);
@@ -303,32 +323,45 @@ export function SessionsForest({ snapshot, loaded }: SessionsForestProps) {
   }, [selectedId, nodeIndex]);
 
   useEffect(() => {
+    setActionError('');
+    setReplyText('');
+  }, [selectedId]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSelectedId(null);
+      if (e.key === 'Escape' && selectedId) {
+        const active = document.activeElement as HTMLElement | null;
+        if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT')) {
+          active.blur();
+          return;
+        }
+        setSelectedId(null);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
+  }, [selectedId]);
+
+  useEffect(() => () => {
+    if (undoTimerRef.current !== undefined) window.clearTimeout(undoTimerRef.current);
   }, []);
 
   const activeIds = useMemo(() => {
-    const focusId = hoveredId || selectedId;
-    if (!focusId || !nodeIndex.has(focusId)) return null;
+    if (!hoveredId || !nodeIndex.has(hoveredId)) return null;
     const set = new Set<string>();
-
-    let cur: string | undefined = focusId;
+    let cur: string | undefined = hoveredId;
     while (cur) {
       set.add(cur);
       cur = parentIndex.get(cur)?.id;
     }
-
     const addDesc = (n: CcdSessionNode) => {
       set.add(n.id);
       (n.children || []).forEach(addDesc);
     };
-    const target = nodeIndex.get(focusId);
+    const target = nodeIndex.get(hoveredId);
     if (target) addDesc(target);
     return set;
-  }, [hoveredId, selectedId, nodeIndex, parentIndex]);
+  }, [hoveredId, nodeIndex, parentIndex]);
 
   const toggleNode = useCallback((id: string) => {
     setCollapsed(prev => {
@@ -339,19 +372,201 @@ export function SessionsForest({ snapshot, loaded }: SessionsForestProps) {
     });
   }, []);
 
+  const archiveNode = useCallback(
+    async (node: CcdSessionNode) => {
+      setArchiving(true);
+      setActionError('');
+      try {
+        await post(`/ccd-sessions/${encodeURIComponent(node.id)}/archive`, { archived: true });
+        if (selectedId === node.id) setSelectedId(null);
+        await refresh();
+        setUndoArchived({ id: node.id, title: node.title });
+        if (undoTimerRef.current !== undefined) window.clearTimeout(undoTimerRef.current);
+        undoTimerRef.current = window.setTimeout(() => setUndoArchived(null), 6000);
+      } catch (err) {
+        setActionError((err as Error).message || '归档失败');
+      } finally {
+        setArchiving(false);
+      }
+    },
+    [selectedId, refresh],
+  );
+
+  const restoreArchived = useCallback(async () => {
+    if (!undoArchived) return;
+    const target = undoArchived;
+    setUndoArchived(null);
+    if (undoTimerRef.current !== undefined) window.clearTimeout(undoTimerRef.current);
+    try {
+      await post(`/ccd-sessions/${encodeURIComponent(target.id)}/archive`, { archived: false });
+      await refresh();
+    } catch {
+      // ignore
+    }
+  }, [undoArchived, refresh]);
+
   const selectedNode = selectedId ? nodeIndex.get(selectedId) || null : null;
 
+  const sendContinue = useCallback(async () => {
+    if (!selectedNode) return;
+    const msg = replyText.trim();
+    if (!msg || sending || selectedNode.state === 'working') return;
+    setSending(true);
+    setActionError('');
+    try {
+      await post(`/ccd-sessions/${encodeURIComponent(selectedNode.id)}/chat`, { message: msg });
+      setReplyText('');
+      await refresh();
+    } catch (err) {
+      setActionError((err as Error).message || '发送失败');
+    } finally {
+      setSending(false);
+    }
+  }, [selectedNode, replyText, sending, refresh]);
+
+  // 大画幅全屏阅览与继续执行视图（替代窄抽屉）
+  if (selectedNode) {
+    const isWorking = selectedNode.state === 'working';
+    return (
+      <div className="st-reader-shell">
+        <div className="st-reader-topbar">
+          <div className="st-reader-bar-left">
+            <button
+              type="button"
+              className="st-back-btn"
+              onClick={() => setSelectedId(null)}
+            >
+              <ArrowLeft size={15} />
+              <span>返回关系图</span>
+            </button>
+            <span className="st-bar-sep" aria-hidden="true" />
+            <span className="st-state">
+              <i className={`st-dot ${isWorking ? 'working' : 'idle'}`} />
+              {isWorking ? '运行中' : '空闲'}
+            </span>
+            <span className="st-bar-muted">{selectedNode.relation}</span>
+          </div>
+          <div className="st-reader-bar-right">
+            <a
+              className="st-bar-link"
+              href={selectedNode.link}
+              onClick={e => {
+                e.preventDefault();
+                void openExternal(selectedNode.link).catch(() => {
+                  window.location.href = selectedNode.link;
+                });
+              }}
+            >
+              <span>在 Claude 打开</span>
+              <ArrowUpRight size={14} />
+            </a>
+            <button
+              type="button"
+              className="st-archive-btn"
+              disabled={archiving}
+              onClick={() => void archiveNode(selectedNode)}
+            >
+              <Archive size={14} />
+              <span>{archiving ? '归档中…' : '归档'}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="st-reader-scroll">
+          <article className="st-reader-content">
+            <header className="st-reader-header">
+              <h2 className="st-reader-title">{selectedNode.title}</h2>
+              <div className="st-reader-meta">
+                {selectedNode.repo && <span>{selectedNode.repo}</span>}
+                <span>{formatTime(selectedNode.updatedAt)}</span>
+              </div>
+            </header>
+
+            {(actionError || selectedNode.lastError) && (
+              <div className="st-reader-error" role="alert">
+                {actionError || selectedNode.lastError}
+              </div>
+            )}
+
+            <div className="st-goals-grid">
+              <section className="st-goal-card">
+                <div className="st-section-label">总目标</div>
+                <div className="st-section-text">{selectedNode.overallGoal}</div>
+              </section>
+              <section className="st-goal-card">
+                <div className="st-section-label">当前目标</div>
+                <div className="st-section-text">{selectedNode.currentGoal}</div>
+              </section>
+            </div>
+
+            <section className="st-reply-card">
+              <div className="st-reply-head">
+                <span className="st-section-label">最后的回复</span>
+                {isWorking && (
+                  <span className="st-working-hint">
+                    <LoaderCircle size={13} className="spin" />
+                    后台执行中，完成后自动更新
+                  </span>
+                )}
+              </div>
+              <div className="st-reply-body">
+                {selectedNode.lastReply ? (
+                  <Markdown text={selectedNode.lastReply} />
+                ) : (
+                  <p className="st-empty-reply">暂无回复</p>
+                )}
+              </div>
+            </section>
+          </article>
+        </div>
+
+        <div className="st-composer-dock">
+          <div className="st-composer-inner">
+            <textarea
+              ref={inputRef}
+              className="st-composer-input"
+              rows={3}
+              placeholder={
+                isWorking
+                  ? '该会话正在后台运行，等待本轮结束后可继续发送…'
+                  : '继续给该会话发指令（⌘ + Enter 发送，后台自动续跑）'
+              }
+              value={replyText}
+              disabled={sending || isWorking}
+              onChange={e => setReplyText(e.target.value)}
+              onKeyDown={e => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void sendContinue();
+                }
+              }}
+            />
+            <div className="st-composer-actions">
+              <span className="st-composer-hint">⌘ + Enter 发送</span>
+              <button
+                type="button"
+                className="st-send-btn"
+                disabled={sending || isWorking || !replyText.trim()}
+                onClick={() => void sendContinue()}
+              >
+                {sending ? <LoaderCircle size={14} className="spin" /> : <Send size={14} />}
+                <span>{sending ? '派发中…' : '发送并继续'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div
-      className="st-viewport"
-      onClick={e => {
-        const el = e.target as HTMLElement;
-        if (!el.closest('.st-node') && !el.closest('.st-drawer')) {
-          setSelectedId(null);
-        }
-      }}
-    >
+    <div className="st-viewport">
       <main className="st-forest" aria-label="未归档会话关系列表">
+        {actionError && (
+          <div className="st-reader-error" role="alert">
+            {actionError}
+          </div>
+        )}
         {!loaded ? null : trees.length === 0 ? (
           <div className="st-empty">暂无未归档会话</div>
         ) : (
@@ -360,77 +575,24 @@ export function SessionsForest({ snapshot, loaded }: SessionsForestProps) {
               key={root.id}
               root={root}
               collapsed={collapsed}
-              selectedId={selectedId}
-              hoveredId={hoveredId}
               activeIds={activeIds}
               onToggle={toggleNode}
               onSelect={setSelectedId}
+              onArchive={node => void archiveNode(node)}
               onHover={setHoveredId}
             />
           ))
         )}
       </main>
 
-      <aside className={`st-drawer ${selectedNode ? 'open' : ''}`} aria-label="会话详情">
-        {selectedNode && (
-          <>
-            <div className="st-drawer-head">
-              <div className="st-drawer-head-main">
-                <div className="st-drawer-meta">
-                  <span className="st-state">
-                    <i className={`st-dot ${selectedNode.state === 'working' ? 'working' : 'idle'}`} />
-                    {selectedNode.state === 'working' ? '运行中' : '空闲'}
-                  </span>
-                  <span>{selectedNode.relation}</span>
-                </div>
-                <h2 className="st-drawer-title">{selectedNode.title}</h2>
-              </div>
-              <button
-                type="button"
-                className="st-drawer-close"
-                aria-label="关闭"
-                onClick={() => setSelectedId(null)}
-              >
-                <X size={14} />
-              </button>
-            </div>
-
-            <div className="st-drawer-body">
-              <section className="st-section">
-                <div className="st-section-label">总目标</div>
-                <div className="st-section-text">{selectedNode.overallGoal}</div>
-              </section>
-              <section className="st-section">
-                <div className="st-section-label">当前目标</div>
-                <div className="st-section-text">{selectedNode.currentGoal}</div>
-              </section>
-              <section className="st-section">
-                <div className="st-section-label">最后的回复</div>
-                <div className="st-section-reply">{selectedNode.lastReply || '暂无回复'}</div>
-              </section>
-            </div>
-
-            <div className="st-drawer-foot">
-              <span className="st-foot-meta">
-                {selectedNode.repo ? `${selectedNode.repo} · ` : ''}
-                {formatTime(selectedNode.updatedAt)}
-              </span>
-              <a
-                className="st-open-link"
-                href={selectedNode.link}
-                onClick={e => {
-                  e.preventDefault();
-                  void openExternal(selectedNode.link).catch(() => {
-                    window.location.href = selectedNode.link;
-                  });
-                }}
-              >
-                打开会话 ↗
-              </a>
-            </div>
-          </>
-        )}
-      </aside>
+      {undoArchived && (
+        <div className="st-undo-toast" role="status">
+          <span>已归档「{undoArchived.title.slice(0, 26)}」</span>
+          <button type="button" onClick={() => void restoreArchived()}>
+            撤销
+          </button>
+        </div>
+      )}
     </div>
   );
 }

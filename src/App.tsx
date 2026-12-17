@@ -764,7 +764,7 @@ function MainApp() {
         notify={setToast}
       />
     ) : view === 'sessions' ? (
-      <SessionsForest snapshot={ccdSessions} loaded={ccdLoaded} />
+      <SessionsForest snapshot={ccdSessions} loaded={ccdLoaded} refresh={refreshCcdSessions} />
     ) : view === 'inbox' ? (
       <MailInbox
         tasks={board.tasks}

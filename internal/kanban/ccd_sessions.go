@@ -3,13 +3,18 @@ package kanban
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 type CcdSessionNode struct {
@@ -19,11 +24,13 @@ type CcdSessionNode struct {
 	EdgeLabel   string            `json:"edgeLabel,omitempty"`
 	Relation    string            `json:"relation"`
 	Repo        string            `json:"repo"`
+	Cwd         string            `json:"cwd,omitempty"`
 	UpdatedAt   int64             `json:"updatedAt"`
 	Link        string            `json:"link"`
 	OverallGoal string            `json:"overallGoal"`
 	CurrentGoal string            `json:"currentGoal"`
 	LastReply   string            `json:"lastReply"`
+	LastError   string            `json:"lastError,omitempty"`
 	Children    []*CcdSessionNode `json:"children"`
 }
 
@@ -38,7 +45,10 @@ type ccdSessionRecord struct {
 	CliSessionID        string `json:"cliSessionId"`
 	Title               string `json:"title"`
 	Cwd                 string `json:"cwd"`
+	OriginCwd           string `json:"originCwd"`
 	WorktreeName        string `json:"worktreeName"`
+	Model               string `json:"model"`
+	PermissionMode      string `json:"permissionMode"`
 	IsArchived          bool   `json:"isArchived"`
 	LastActivityAt      int64  `json:"lastActivityAt"`
 	LastTurnEdgeAt      int64  `json:"lastTurnEdgeAt"`
@@ -70,11 +80,23 @@ type cachedTranscript struct {
 	lastReply   string
 }
 
+type ccdActiveRun struct {
+	running   bool
+	prompt    string
+	startedAt int64
+	lastError string
+}
+
 var (
 	ccdCacheMu        sync.Mutex
 	ccdTranscriptPath = map[string]string{}
 	ccdTranscriptData = map[string]cachedTranscript{}
 
+	ccdRunMu   sync.Mutex
+	ccdRuns    = map[string]*ccdActiveRun{}
+	ccdFileMu  sync.Mutex
+
+	reValidCcdID     = regexp.MustCompile(`^local_[a-zA-Z0-9_-]{4,80}$`)
 	reSystemReminder = regexp.MustCompile(`(?s)<system-reminder>.*?</system-reminder>`)
 	reTaskNotif      = regexp.MustCompile(`(?s)<task-notification>.*?</task-notification>`)
 	rePastedOpen     = regexp.MustCompile(`<pasted_content[^>]*>`)
@@ -148,6 +170,20 @@ func readCcdSessionsFrom(sessionsRoot, projectsRoot string) CcdSessionsSnapshot 
 		if rec.TurnOpenAt > 0 && rec.TurnOpenAt >= rec.LastTurnEdgeAt {
 			state = "working"
 		}
+
+		var runPrompt, lastErr string
+		var runStartedAt int64
+		ccdRunMu.Lock()
+		if run, ok := ccdRuns[id]; ok {
+			if run.running {
+				state = "working"
+				runPrompt = run.prompt
+				runStartedAt = run.startedAt
+			}
+			lastErr = run.lastError
+		}
+		ccdRunMu.Unlock()
+
 		summary := loadTranscriptSummary(projectsRoot, rec, isFork)
 
 		title := strings.TrimSpace(rec.Title)
@@ -161,7 +197,9 @@ func readCcdSessionsFrom(sessionsRoot, projectsRoot string) CcdSessionsSnapshot 
 		}
 
 		current := summary.currentGoal
-		if state == "working" && summary.activePlan != "" && current != "" {
+		if runPrompt != "" {
+			current = truncateRunes(runPrompt, 180)
+		} else if state == "working" && summary.activePlan != "" && current != "" {
 			current = truncateRunes(current, 120) + "（" + summary.activePlan + "）"
 		} else if state == "working" && summary.activePlan != "" {
 			current = summary.activePlan
@@ -179,17 +217,24 @@ func readCcdSessionsFrom(sessionsRoot, projectsRoot string) CcdSessionsSnapshot 
 			lastReply = fallbackReply(rec)
 		}
 
+		updatedAt := rec.LastActivityAt
+		if runStartedAt > updatedAt {
+			updatedAt = runStartedAt
+		}
+
 		nodes[id] = &CcdSessionNode{
 			ID:          id,
 			Title:       title,
 			State:       state,
 			EdgeLabel:   edgeLabelOf[id],
 			Repo:        formatRepoLabel(rec.Cwd, rec.WorktreeName),
-			UpdatedAt:   rec.LastActivityAt,
+			Cwd:         rec.Cwd,
+			UpdatedAt:   updatedAt,
 			Link:        "claude://claude.ai/epitaxy/" + id,
 			OverallGoal: overall,
 			CurrentGoal: current,
 			LastReply:   lastReply,
+			LastError:   lastErr,
 			Children:    []*CcdSessionNode{},
 		}
 	}
@@ -502,7 +547,7 @@ func parseTranscriptSummary(path string, fileSize int64, isFork bool) (overallGo
 		currentGoal = truncateRunes(lastUserPrompt, 180)
 	}
 	activePlan = activePlanStep
-	lastReply = truncateRunes(latestAssistant, 1800)
+	lastReply = truncateRunes(latestAssistant, 12000)
 	return overallGoal, currentGoal, activePlan, lastReply
 }
 
@@ -662,4 +707,311 @@ func truncateRunes(s string, max int) string {
 		return string(runes)
 	}
 	return strings.TrimSpace(string(runes[:max])) + "…"
+}
+
+func defaultCcdSessionsRoot() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "", Fail("无法定位用户目录", http.StatusInternalServerError)
+	}
+	return filepath.Join(home, "Library", "Application Support", "Claude-3p", "claude-code-sessions"), nil
+}
+
+func findCcdSessionFile(sessionsRoot, sessionID string) (string, error) {
+	if !reValidCcdID.MatchString(sessionID) {
+		return "", Fail("无效的会话 ID", http.StatusBadRequest)
+	}
+	matches, _ := filepath.Glob(filepath.Join(sessionsRoot, "*", "*", sessionID+".json"))
+	if len(matches) == 0 {
+		return "", Fail("未找到该会话记录", http.StatusNotFound)
+	}
+	return matches[0], nil
+}
+
+func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	tmp := path + ".loom.tmp"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// ArchiveCcdSession marks a Claude Desktop session as archived (or unarchived) and syncs archived-sessions.idx.
+func ArchiveCcdSession(sessionID string, archived bool) error {
+	root, err := defaultCcdSessionsRoot()
+	if err != nil {
+		return err
+	}
+	return archiveCcdSessionIn(root, sessionID, archived)
+}
+
+func archiveCcdSessionIn(sessionsRoot, sessionID string, archived bool) error {
+	ccdFileMu.Lock()
+	defer ccdFileMu.Unlock()
+
+	path, err := findCcdSessionFile(sessionsRoot, sessionID)
+	if err != nil {
+		return err
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return err
+	}
+
+	nowMs := time.Now().UnixMilli()
+	doc["isArchived"] = archived
+	if archived {
+		doc["archiveSetAtMs"] = nowMs
+	} else {
+		delete(doc, "archiveSetAtMs")
+	}
+
+	updated, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	if err := atomicWriteFile(path, updated, 0o600); err != nil {
+		return err
+	}
+
+	// Keep archived-sessions.idx in sync when present in the same profile directory.
+	idxPath := filepath.Join(filepath.Dir(path), "archived-sessions.idx")
+	if idxBytes, err := os.ReadFile(idxPath); err == nil {
+		var idx struct {
+			V        int      `json:"v"`
+			Archived []string `json:"archived"`
+		}
+		if json.Unmarshal(idxBytes, &idx) == nil && idx.V > 0 {
+			filtered := make([]string, 0, len(idx.Archived)+1)
+			for _, id := range idx.Archived {
+				if id != sessionID {
+					filtered = append(filtered, id)
+				}
+			}
+			if archived {
+				filtered = append(filtered, sessionID)
+			}
+			idx.Archived = filtered
+			if out, err := json.Marshal(idx); err == nil {
+				_ = atomicWriteFile(idxPath, out, 0o600)
+			}
+		}
+	}
+
+	return nil
+}
+
+func touchCcdSessionActivity(path string, completed bool) {
+	ccdFileMu.Lock()
+	defer ccdFileMu.Unlock()
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil {
+		return
+	}
+	nowMs := time.Now().UnixMilli()
+	doc["lastActivityAt"] = nowMs
+	if completed {
+		doc["lastTurnEdgeAt"] = nowMs
+		delete(doc, "turnOpenAt")
+	} else {
+		doc["turnOpenAt"] = nowMs
+	}
+	if out, err := json.Marshal(doc); err == nil {
+		_ = atomicWriteFile(path, out, 0o600)
+	}
+}
+
+func loadClaudeSettingsEnv() (apiKey, baseURL string) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "", ""
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+	if err != nil {
+		return "", ""
+	}
+	var cfg struct {
+		Env map[string]string `json:"env"`
+	}
+	if json.Unmarshal(raw, &cfg) != nil || cfg.Env == nil {
+		return "", ""
+	}
+	apiKey = strings.TrimSpace(cfg.Env["ANTHROPIC_API_KEY"])
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(cfg.Env["ANTHROPIC_AUTH_TOKEN"])
+	}
+	baseURL = strings.TrimSpace(cfg.Env["ANTHROPIC_BASE_URL"])
+	return apiKey, baseURL
+}
+
+// ChatCcdSession sends a follow-up prompt to a Claude Desktop session in the background via `claude --resume`.
+func ChatCcdSession(sessionID, message, claudeExecutable string) error {
+	msg := strings.TrimSpace(message)
+	if msg == "" {
+		return Fail("请输入要发送的内容", http.StatusBadRequest)
+	}
+	root, err := defaultCcdSessionsRoot()
+	if err != nil {
+		return err
+	}
+	path, err := findCcdSessionFile(root, sessionID)
+	if err != nil {
+		return err
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var rec ccdSessionRecord
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return err
+	}
+	if rec.IsArchived {
+		return Fail("该会话已归档，请先取消归档再继续。", http.StatusConflict)
+	}
+	if rec.CliSessionID == "" {
+		return Fail("未找到该会话对应的 Claude CLI session ID。", http.StatusBadRequest)
+	}
+	if rec.TurnOpenAt > 0 && rec.TurnOpenAt >= rec.LastTurnEdgeAt {
+		return Fail("该会话正在 Claude 中运行，请等待本轮结束。", http.StatusConflict)
+	}
+
+	ccdRunMu.Lock()
+	if existing, ok := ccdRuns[sessionID]; ok && existing.running {
+		ccdRunMu.Unlock()
+		return Fail("该会话已在后台执行中，请稍候。", http.StatusConflict)
+	}
+	nowMs := time.Now().UnixMilli()
+	ccdRuns[sessionID] = &ccdActiveRun{
+		running:   true,
+		prompt:    msg,
+		startedAt: nowMs,
+	}
+	ccdRunMu.Unlock()
+
+	cwd := rec.Cwd
+	if cwd == "" {
+		cwd = rec.OriginCwd
+	}
+	if cwd != "" {
+		if st, err := os.Stat(cwd); err != nil || !st.IsDir() {
+			cwd = rec.OriginCwd
+		}
+	}
+	if cwd == "" {
+		cwd, _ = os.UserHomeDir()
+	}
+
+	bin := strings.TrimSpace(claudeExecutable)
+	if bin == "" {
+		bin = DefaultCommandForTool(ToolClaude)
+	}
+
+	permMode := strings.TrimSpace(rec.PermissionMode)
+	switch permMode {
+	case "bypassPermissions", "auto", "acceptEdits", "plan", "dontAsk":
+	default:
+		permMode = "auto"
+	}
+
+	args := []string{
+		"--print",
+		"--output-format", "json",
+		"--resume", rec.CliSessionID,
+		"--permission-mode", permMode,
+	}
+	if strings.TrimSpace(rec.Model) != "" {
+		args = append(args, "--model", strings.TrimSpace(rec.Model))
+	}
+	args = append(args, msg)
+
+	go func() {
+		touchCcdSessionActivity(path, false)
+
+		cmd := exec.Command(bin, args...)
+		cmd.Dir = cwd
+
+		env := make([]string, 0, len(os.Environ())+2)
+		hasKey := false
+		hasURL := false
+		for _, kv := range os.Environ() {
+			if strings.HasPrefix(kv, "CLAUDECODE=") {
+				continue
+			}
+			if strings.HasPrefix(kv, "ANTHROPIC_API_KEY=") && len(kv) > len("ANTHROPIC_API_KEY=") {
+				hasKey = true
+			}
+			if strings.HasPrefix(kv, "ANTHROPIC_BASE_URL=") && len(kv) > len("ANTHROPIC_BASE_URL=") {
+				hasURL = true
+			}
+			env = append(env, kv)
+		}
+		cfgKey, cfgURL := loadClaudeSettingsEnv()
+		if !hasKey && cfgKey != "" {
+			env = append(env, "ANTHROPIC_API_KEY="+cfgKey)
+		}
+		if !hasURL && cfgURL != "" {
+			env = append(env, "ANTHROPIC_BASE_URL="+cfgURL)
+		}
+		cmd.Env = env
+
+		out, runErr := cmd.CombinedOutput()
+		var errText string
+		if parsedErr := extractClaudeJSONError(string(out)); parsedErr != "" {
+			errText = parsedErr
+		} else if runErr != nil {
+			var exitErr *exec.ExitError
+			if errors.As(runErr, &exitErr) {
+				errText = fmt.Sprintf("执行失败（退出码 %d）：%s", exitErr.ExitCode(), truncateRunes(string(out), 300))
+			} else {
+				errText = runErr.Error()
+			}
+		}
+
+		touchCcdSessionActivity(path, true)
+
+		ccdRunMu.Lock()
+		if cur, ok := ccdRuns[sessionID]; ok {
+			cur.running = false
+			cur.lastError = errText
+		}
+		ccdRunMu.Unlock()
+	}()
+
+	return nil
+}
+
+func extractClaudeJSONError(output string) string {
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if !strings.HasPrefix(line, "{") || !strings.HasSuffix(line, "}") {
+			continue
+		}
+		var res struct {
+			IsError bool   `json:"is_error"`
+			Result  string `json:"result"`
+		}
+		if json.Unmarshal([]byte(line), &res) == nil {
+			if res.IsError {
+				if strings.TrimSpace(res.Result) != "" {
+					return truncateRunes(res.Result, 300)
+				}
+				return "Claude 返回执行错误"
+			}
+			return ""
+		}
+	}
+	return ""
 }

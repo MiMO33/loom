@@ -129,6 +129,44 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 		writeJSON(w, http.StatusOK, ReadCcdSessions())
 	})
 
+	mux.HandleFunc("POST /api/ccd-sessions/{id}/archive", func(w http.ResponseWriter, r *http.Request) {
+		in := struct {
+			Archived *bool `json:"archived"`
+		}{}
+		if err := decodeBody(r, &in); err != nil {
+			writeErr(w, err)
+			return
+		}
+		archived := true
+		if in.Archived != nil {
+			archived = *in.Archived
+		}
+		if err := ArchiveCcdSession(r.PathValue("id"), archived); err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "archived": archived})
+	})
+
+	mux.HandleFunc("POST /api/ccd-sessions/{id}/chat", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Message string `json:"message"`
+		}
+		if err := decodeBody(r, &in); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if len(in.Message) > 64000 {
+			writeErr(w, Fail("消息过长，请缩短到 64000 字符以内。", http.StatusBadRequest))
+			return
+		}
+		if err := ChatCcdSession(r.PathValue("id"), in.Message, manager.ExecutableFor(ToolClaude)); err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
+	})
+
 	mux.HandleFunc("GET /api/board", func(w http.ResponseWriter, r *http.Request) {
 		manager.Lock()
 		board := Board{

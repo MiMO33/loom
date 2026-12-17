@@ -1048,6 +1048,21 @@ export function TrayPanel() {
                               <div className="panel-session-foot">
                                 <button
                                   type="button"
+                                  className="panel-ghost-btn"
+                                  onClick={() =>
+                                    void post(`/ccd-sessions/${encodeURIComponent(node.id)}/archive`, { archived: true })
+                                      .then(() => {
+                                        setExpandedSessionId(undefined);
+                                        return refreshCcdSessions();
+                                      })
+                                      .then(() => setToast('已归档会话'))
+                                      .catch(err => setToast((err as Error).message || '归档失败'))
+                                  }
+                                >
+                                  <span>归档</span>
+                                </button>
+                                <button
+                                  type="button"
                                   className="panel-link-btn"
                                   onClick={() =>
                                     void openExternal(node.link)

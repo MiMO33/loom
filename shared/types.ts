@@ -194,11 +194,13 @@ export interface CcdSessionNode {
   edgeLabel?: string;
   relation: string;
   repo: string;
+  cwd?: string;
   updatedAt: number;
   link: string;
   overallGoal: string;
   currentGoal: string;
   lastReply: string;
+  lastError?: string;
   children: CcdSessionNode[];
 }
 

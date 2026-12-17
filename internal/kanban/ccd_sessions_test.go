@@ -121,3 +121,57 @@ func TestReadCcdSessionsFrom_BuildsMultiTreeForest(t *testing.T) {
 		t.Fatalf("expected wrapUp fallback reply, got %q", childA1.Children[0].LastReply)
 	}
 }
+
+func TestArchiveCcdSessionIn_UpdatesRecordAndIndex(t *testing.T) {
+	tmp := t.TempDir()
+	sessDir := filepath.Join(tmp, "org", "profile")
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessFile := filepath.Join(sessDir, "local_demo_1234.json")
+	idxFile := filepath.Join(sessDir, "archived-sessions.idx")
+	if err := os.WriteFile(sessFile, []byte(`{"sessionId":"local_demo_1234","title":"测试会话","isArchived":false,"customField":"keep"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(idxFile, []byte(`{"v":1,"archived":["local_old_0001"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := archiveCcdSessionIn(tmp, "local_demo_1234", true); err != nil {
+		t.Fatalf("archive failed: %v", err)
+	}
+	snap := readCcdSessionsFrom(tmp, filepath.Join(tmp, "projects"))
+	if snap.Count != 0 {
+		t.Fatalf("expected 0 unarchived after archive, got %d", snap.Count)
+	}
+	idxRaw, _ := os.ReadFile(idxFile)
+	if string(idxRaw) != `{"v":1,"archived":["local_old_0001","local_demo_1234"]}` {
+		t.Fatalf("unexpected archived idx: %s", string(idxRaw))
+	}
+
+	// Unarchive should restore cleanly and preserve customField.
+	if err := archiveCcdSessionIn(tmp, "local_demo_1234", false); err != nil {
+		t.Fatalf("unarchive failed: %v", err)
+	}
+	snap2 := readCcdSessionsFrom(tmp, filepath.Join(tmp, "projects"))
+	if snap2.Count != 1 {
+		t.Fatalf("expected 1 unarchived after restore, got %d", snap2.Count)
+	}
+	recRaw, _ := os.ReadFile(sessFile)
+	if string(recRaw) == "" || !containsSubstr(string(recRaw), `"customField":"keep"`) {
+		t.Fatalf("expected customField preserved, got: %s", string(recRaw))
+	}
+}
+
+func containsSubstr(s, sub string) bool {
+	return len(sub) == 0 || (len(s) >= len(sub) && indexOf(s, sub) >= 0)
+}
+
+func indexOf(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}

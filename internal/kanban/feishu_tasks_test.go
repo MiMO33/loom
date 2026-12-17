@@ -170,3 +170,52 @@ func TestFeishuTasksAPIHandler(t *testing.T) {
 		t.Fatalf("expected unconfigured snapshot in temp dir, got %+v", snap)
 	}
 }
+
+func TestFeishuTasksServiceCreate(t *testing.T) {
+	dir := t.TempDir()
+	cfgBytes := `{"baseToken":"bas_test","trackerTableId":"tbl_tr","todoTableId":"tbl_td"}`
+	if err := os.WriteFile(filepath.Join(dir, feishuTasksConfigFile), []byte(cfgBytes), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls []struct {
+		tableID string
+		fields  map[string]any
+	}
+	svc := NewFeishuTasksService(dir)
+	svc.create = func(_ context.Context, _, tableID string, fields map[string]any) (string, error) {
+		calls = append(calls, struct {
+			tableID string
+			fields  map[string]any
+		}{tableID: tableID, fields: fields})
+		return "rec_new_" + tableID, nil
+	}
+
+	snap1, err := svc.Create(context.Background(), FeishuTaskCreateInput{
+		Target: "todo",
+		Title:  "买咖啡豆",
+	})
+	if err != nil {
+		t.Fatalf("create todo failed: %v", err)
+	}
+	if len(snap1.Todos) != 1 || snap1.Todos[0].Title != "买咖啡豆" || snap1.Todos[0].ID != "rec_new_tbl_td" {
+		t.Fatalf("unexpected todos: %+v", snap1.Todos)
+	}
+
+	snap2, err := svc.Create(context.Background(), FeishuTaskCreateInput{
+		Target:   "tracker",
+		Title:    "整理 Q1 方案",
+		Category: "💼 ASA",
+		Priority: "高",
+		DueDate:  "2026-12-20",
+	})
+	if err != nil {
+		t.Fatalf("create tracker failed: %v", err)
+	}
+	if len(snap2.Tracker) != 1 || snap2.Tracker[0].Title != "整理 Q1 方案" || snap2.Tracker[0].Priority != "高" {
+		t.Fatalf("unexpected tracker: %+v", snap2.Tracker)
+	}
+	if len(calls) != 2 || calls[0].tableID != "tbl_td" || calls[1].tableID != "tbl_tr" {
+		t.Fatalf("unexpected create calls: %+v", calls)
+	}
+}

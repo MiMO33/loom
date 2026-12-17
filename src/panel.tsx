@@ -104,6 +104,11 @@ export function TrayPanel() {
   const [ccdLoaded, setCcdLoaded] = useState(false);
   const [feishuTasks, setFeishuTasks] = useState<FeishuTasksSnapshot | null>(null);
   const [feishuLoaded, setFeishuLoaded] = useState(false);
+  const [newTaskTitle, setNewTaskTitle] = useState('');
+  const [newTaskTarget, setNewTaskTarget] = useState<'todo' | 'tracker'>('todo');
+  const [newTaskCategory, setNewTaskCategory] = useState<'🏠 日常' | '💼 ASA' | '📚 学习'>('🏠 日常');
+  const [addingTask, setAddingTask] = useState(false);
+  const [addTaskError, setAddTaskError] = useState('');
   const [selectedOptionKey, setSelectedOptionKey] = useState<string | null>(null);
   const [replyText, setReplyText] = useState('');
   const [previewKey, setPreviewKey] = useState(0);
@@ -467,6 +472,27 @@ export function TrayPanel() {
       .then(() => hidePanel().catch(() => undefined))
       .catch(error => setToast((error as Error).message || '无法打开飞书链接'));
   }, [feishuTasks?.baseUrl]);
+
+  async function submitFeishuTask() {
+    const title = newTaskTitle.trim();
+    if (!title || addingTask) return;
+    setAddingTask(true);
+    setAddTaskError('');
+    try {
+      const snap = await post<FeishuTasksSnapshot>('/feishu-tasks', {
+        target: newTaskTarget,
+        title,
+        category: newTaskTarget === 'tracker' ? newTaskCategory : undefined,
+      });
+      setFeishuTasks(snap);
+      setNewTaskTitle('');
+      setToast(newTaskTarget === 'tracker' ? '已添加到 Tracker' : '已添加到每日待办');
+    } catch (error) {
+      setAddTaskError((error as Error).message || '添加失败');
+    } finally {
+      setAddingTask(false);
+    }
+  }
 
   useEffect(() => {
     function onMessage(event: MessageEvent) {
@@ -1434,22 +1460,73 @@ export function TrayPanel() {
                 <div className="panel-card panel-empty-card">
                   <p>尚未配置飞书个人任务数据源（~/.loom/feishu-tasks.json）</p>
                 </div>
-              ) : feishuActiveCount === 0 ? (
-                <div className="panel-card panel-empty-card">
-                  <p>当前没有未完成的个人任务</p>
-                  {feishuTasks.baseUrl && (
-                    <button
-                      type="button"
-                      className="panel-link-btn"
-                      onClick={() => openFeishuLink(feishuTasks.baseUrl)}
-                    >
-                      <ArrowUpRight size={12.5} />
-                      打开飞书多维表格
-                    </button>
-                  )}
-                </div>
               ) : (
                 <div className="panel-groups">
+                  <form
+                    className="panel-card panel-task-add"
+                    onSubmit={e => {
+                      e.preventDefault();
+                      void submitFeishuTask();
+                    }}
+                  >
+                    <div className="panel-task-add-row">
+                      <input
+                        type="text"
+                        className="panel-task-add-input"
+                        placeholder={newTaskTarget === 'tracker' ? '添加 Tracker 任务…' : '添加每日待办…'}
+                        value={newTaskTitle}
+                        disabled={addingTask}
+                        onChange={e => setNewTaskTitle(e.target.value)}
+                      />
+                      <button
+                        type="submit"
+                        className="panel-primary-btn"
+                        disabled={addingTask || !newTaskTitle.trim()}
+                      >
+                        {addingTask ? <LoaderCircle size={11.5} className="spin" /> : <Plus size={11.5} />}
+                        <span>添加</span>
+                      </button>
+                    </div>
+                    <div className="panel-task-add-meta">
+                      <div className="panel-task-seg" role="group" aria-label="目标列表">
+                        <button
+                          type="button"
+                          className={newTaskTarget === 'todo' ? 'on' : ''}
+                          onClick={() => setNewTaskTarget('todo')}
+                        >
+                          每日待办
+                        </button>
+                        <button
+                          type="button"
+                          className={newTaskTarget === 'tracker' ? 'on' : ''}
+                          onClick={() => setNewTaskTarget('tracker')}
+                        >
+                          Tracker
+                        </button>
+                      </div>
+                      {newTaskTarget === 'tracker' && (
+                        <select
+                          className="panel-task-cat"
+                          aria-label="任务类别"
+                          value={newTaskCategory}
+                          disabled={addingTask}
+                          onChange={e => setNewTaskCategory(e.target.value as '🏠 日常' | '💼 ASA' | '📚 学习')}
+                        >
+                          <option value="🏠 日常">🏠 日常</option>
+                          <option value="💼 ASA">💼 ASA</option>
+                          <option value="📚 学习">📚 学习</option>
+                        </select>
+                      )}
+                    </div>
+                    {addTaskError && <div className="panel-task-add-err">{addTaskError}</div>}
+                  </form>
+
+                  {feishuActiveCount === 0 ? (
+                    <div className="panel-card panel-empty-card">
+                      <p>当前没有未完成的个人任务</p>
+                    </div>
+                  ) : null}
+
                   {feishuTracker.length > 0 && (
                     <section className="panel-group">
                       <div className="panel-group-head">

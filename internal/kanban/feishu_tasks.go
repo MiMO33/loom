@@ -78,10 +78,20 @@ type feishuDiskCache struct {
 }
 
 type feishuTableFetcher func(ctx context.Context, baseToken, tableID string) ([]byte, error)
+type feishuRecordCreator func(ctx context.Context, baseToken, tableID string, fields map[string]any) (string, error)
+
+type FeishuTaskCreateInput struct {
+	Target   string `json:"target"` // "todo" | "tracker"
+	Title    string `json:"title"`
+	Category string `json:"category,omitempty"`
+	Priority string `json:"priority,omitempty"`
+	DueDate  string `json:"dueDate,omitempty"`
+}
 
 type FeishuTasksService struct {
 	dataDir string
 	fetch   feishuTableFetcher
+	create  feishuRecordCreator
 	now     func() time.Time
 
 	mu           sync.Mutex
@@ -98,6 +108,7 @@ func NewFeishuTasksService(dataDir string) *FeishuTasksService {
 	svc := &FeishuTasksService{
 		dataDir: dataDir,
 		fetch:   runLarkRecordList,
+		create:  runLarkRecordCreate,
 		now:     time.Now,
 	}
 	svc.loadDiskCache()
@@ -441,6 +452,184 @@ func runLarkRecordList(ctx context.Context, baseToken, tableID string) ([]byte, 
 		return nil, err
 	}
 	return stdout.Bytes(), nil
+}
+
+func runLarkRecordCreate(ctx context.Context, baseToken, tableID string, fields map[string]any) (string, error) {
+	bin, err := exec.LookPath("lark-cli")
+	if err != nil {
+		return "", errors.New("未找到 lark-cli，请确认已安装并在 PATH 中")
+	}
+
+	payload, err := json.Marshal(fields)
+	if err != nil {
+		return "", err
+	}
+
+	cmd := exec.CommandContext(
+		ctx,
+		bin,
+		"base", "+record-upsert",
+		"--base-token", baseToken,
+		"--table-id", tableID,
+		"--json", string(payload),
+		"--format", "json",
+	)
+	cmd.Dir = os.TempDir()
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		if msg != "" {
+			if len(msg) > 180 {
+				msg = msg[:180] + "…"
+			}
+			return "", fmt.Errorf("%s", msg)
+		}
+		return "", err
+	}
+
+	var resp struct {
+		OK    bool `json:"ok"`
+		Error any  `json:"error,omitempty"`
+		Data  struct {
+			RecordID string `json:"record_id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &resp); err == nil {
+		if !resp.OK && resp.Error != nil {
+			return "", fmt.Errorf("飞书写入失败：%v", resp.Error)
+		}
+		return resp.Data.RecordID, nil
+	}
+	return "", nil
+}
+
+// Create adds a new task to Feishu personal Base (每日待办 or Tracker) and updates local cache immediately.
+func (s *FeishuTasksService) Create(ctx context.Context, in FeishuTaskCreateInput) (FeishuTasksSnapshot, error) {
+	cfg := s.LoadConfig()
+	if !cfg.Configured() {
+		return FeishuTasksSnapshot{}, Fail("尚未配置飞书个人任务数据源（~/.loom/feishu-tasks.json）", 400)
+	}
+
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		return FeishuTasksSnapshot{}, Fail("请输入任务名称", 400)
+	}
+	if len([]rune(title)) > 200 {
+		return FeishuTasksSnapshot{}, Fail("任务名称过长", 400)
+	}
+
+	due := strings.TrimSpace(in.DueDate)
+	if due != "" {
+		if _, err := time.Parse("2006-01-02", due); err != nil {
+			return FeishuTasksSnapshot{}, Fail("截止日期格式应为 YYYY-MM-DD", 400)
+		}
+	}
+
+	target := strings.TrimSpace(in.Target)
+	if target == "" {
+		if cfg.TodoTableID != "" {
+			target = "todo"
+		} else {
+			target = "tracker"
+		}
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, feishuTasksFetchTimeout)
+	defer cancel()
+
+	switch target {
+	case "todo":
+		if cfg.TodoTableID == "" {
+			return FeishuTasksSnapshot{}, Fail("未配置每日待办表 ID", 400)
+		}
+		fields := map[string]any{
+			"任务": title,
+			"状态": []string{"待办"},
+		}
+		if due != "" {
+			fields["截止日期"] = due
+		}
+		recID, err := s.create(reqCtx, cfg.BaseToken, cfg.TodoTableID, fields)
+		if err != nil {
+			return FeishuTasksSnapshot{}, fmt.Errorf("写入每日待办失败：%w", err)
+		}
+		now := s.now()
+		s.mu.Lock()
+		newTodo := FeishuTodoTask{
+			ID:      recID,
+			Title:   title,
+			Status:  "待办",
+			DueDate: due,
+		}
+		s.todos = append([]FeishuTodoTask{newTodo}, s.todos...)
+		s.updatedAt = now
+		s.lastError = ""
+		trackerCopy := cloneFeishuTrackerList(s.tracker)
+		todosCopy := cloneFeishuTodoList(s.todos)
+		snap := s.snapshotLocked(cfg)
+		s.mu.Unlock()
+		s.saveDiskCache(now, trackerCopy, todosCopy)
+		return snap, nil
+
+	case "tracker":
+		if cfg.TrackerTableID == "" {
+			return FeishuTasksSnapshot{}, Fail("未配置 Tracker 表 ID", 400)
+		}
+		category := strings.TrimSpace(in.Category)
+		switch category {
+		case "💼 ASA", "📚 学习", "🏠 日常":
+		default:
+			category = "🏠 日常"
+		}
+		priority := strings.TrimSpace(in.Priority)
+		switch priority {
+		case "高", "中", "低":
+		default:
+			priority = "中"
+		}
+		fields := map[string]any{
+			"任务名": title,
+			"状态":  []string{"未开始"},
+			"类别":  []string{category},
+			"优先级": []string{priority},
+		}
+		if due != "" {
+			fields["截止日期"] = due
+		}
+		recID, err := s.create(reqCtx, cfg.BaseToken, cfg.TrackerTableID, fields)
+		if err != nil {
+			return FeishuTasksSnapshot{}, fmt.Errorf("写入 Tracker 失败：%w", err)
+		}
+		now := s.now()
+		s.mu.Lock()
+		newTask := FeishuTrackerTask{
+			ID:       recID,
+			Title:    title,
+			Status:   "未开始",
+			Priority: priority,
+			Category: category,
+			DueDate:  due,
+		}
+		s.tracker = append([]FeishuTrackerTask{newTask}, s.tracker...)
+		s.updatedAt = now
+		s.lastError = ""
+		trackerCopy := cloneFeishuTrackerList(s.tracker)
+		todosCopy := cloneFeishuTodoList(s.todos)
+		snap := s.snapshotLocked(cfg)
+		s.mu.Unlock()
+		s.saveDiskCache(now, trackerCopy, todosCopy)
+		return snap, nil
+
+	default:
+		return FeishuTasksSnapshot{}, Fail("未知的任务目标表", 400)
+	}
 }
 
 type larkRecordListResp struct {

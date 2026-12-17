@@ -28,21 +28,7 @@ const sampleTrackerJSON = `{
   }
 }`
 
-const sampleTodoJSON = `{
-  "ok": true,
-  "data": {
-    "fields": ["任务", "截止日期", "计划日期", "状态"],
-    "record_id_list": ["recT1", "recT2", "recT3", "recT4"],
-    "data": [
-      ["已完成碎事", null, null, ["已完成"]],
-      ["无日期待办", null, null, ["待办"]],
-      ["较晚计划", null, "2026-12-20T00:00:00.000+08:00", ["待办"]],
-      ["较早截止", "2026-12-10T00:00:00.000+08:00", null, ["待办"]]
-    ]
-  }
-}`
-
-func TestParseTrackerAndTodoRecords(t *testing.T) {
+func TestParseTrackerRecords(t *testing.T) {
 	tracker, err := parseTrackerRecords([]byte(sampleTrackerJSON))
 	if err != nil {
 		t.Fatalf("parseTrackerRecords failed: %v", err)
@@ -63,23 +49,6 @@ func TestParseTrackerAndTodoRecords(t *testing.T) {
 	if tracker[2].ID != "recP3" || tracker[2].Status != "未开始" {
 		t.Fatalf("unexpected tracker[2]: %+v", tracker[2])
 	}
-
-	todos, err := parseTodoRecords([]byte(sampleTodoJSON))
-	if err != nil {
-		t.Fatalf("parseTodoRecords failed: %v", err)
-	}
-	if len(todos) != 3 {
-		t.Fatalf("expected 3 active todos, got %d: %+v", len(todos), todos)
-	}
-	if todos[0].ID != "recT4" || todos[0].DueDate != "2026-12-10" {
-		t.Fatalf("expected earliest due todo first, got %+v", todos[0])
-	}
-	if todos[1].ID != "recT3" || todos[1].PlanDate != "2026-12-20" {
-		t.Fatalf("expected planned todo second, got %+v", todos[1])
-	}
-	if todos[2].ID != "recT2" {
-		t.Fatalf("expected undated todo last, got %+v", todos[2])
-	}
 }
 
 func TestFeishuTasksServiceCachingAndFallback(t *testing.T) {
@@ -88,14 +57,13 @@ func TestFeishuTasksServiceCachingAndFallback(t *testing.T) {
 
 	// 未配置时直接返回 configured=false，不触发拉取。
 	snap := svc.Get(context.Background(), true)
-	if snap.Configured || len(snap.Tracker) != 0 || len(snap.Todos) != 0 {
+	if snap.Configured || len(snap.Tracker) != 0 {
 		t.Fatalf("expected unconfigured empty snapshot, got %+v", snap)
 	}
 
 	cfgBytes, _ := json.Marshal(FeishuTasksConfig{
 		BaseToken:      "base_test",
 		TrackerTableID: "tbl_tracker",
-		TodoTableID:    "tbl_todo",
 		BaseURL:        "https://example.feishu.cn/base/base_test",
 	})
 	if err := os.WriteFile(filepath.Join(dir, feishuTasksConfigFile), cfgBytes, 0o600); err != nil {
@@ -107,21 +75,17 @@ func TestFeishuTasksServiceCachingAndFallback(t *testing.T) {
 		if failFetch {
 			return nil, errors.New("network timeout")
 		}
-		switch tableID {
-		case "tbl_tracker":
+		if tableID == "tbl_tracker" {
 			return []byte(sampleTrackerJSON), nil
-		case "tbl_todo":
-			return []byte(sampleTodoJSON), nil
-		default:
-			return nil, errors.New("unknown table")
 		}
+		return nil, errors.New("unknown table")
 	}
 
 	now := time.Date(2026, 12, 16, 15, 0, 0, 0, time.UTC)
 	svc.now = func() time.Time { return now }
 
 	snap = svc.Get(context.Background(), true)
-	if !snap.Configured || snap.Error != "" || len(snap.Tracker) != 3 || len(snap.Todos) != 3 {
+	if !snap.Configured || snap.Error != "" || len(snap.Tracker) != 3 {
 		t.Fatalf("unexpected fresh snapshot: %+v", snap)
 	}
 	if snap.BaseURL != "https://example.feishu.cn/base/base_test" {
@@ -136,14 +100,14 @@ func TestFeishuTasksServiceCachingAndFallback(t *testing.T) {
 		return nil, nil
 	}
 	cached := svc2.Get(context.Background(), false)
-	if len(cached.Tracker) != 3 || len(cached.Todos) != 3 || cached.Loading {
+	if len(cached.Tracker) != 3 || cached.Loading {
 		t.Fatalf("expected disk cache hit, got %+v", cached)
 	}
 
 	// 拉取失败时保留旧缓存并返回错误信息。
 	failFetch = true
 	errSnap := svc.Get(context.Background(), true)
-	if errSnap.Error == "" || len(errSnap.Tracker) != 3 || len(errSnap.Todos) != 3 {
+	if errSnap.Error == "" || len(errSnap.Tracker) != 3 {
 		t.Fatalf("expected stale cache preserved on error, got %+v", errSnap)
 	}
 }
@@ -173,7 +137,7 @@ func TestFeishuTasksAPIHandler(t *testing.T) {
 
 func TestFeishuTasksServiceCreate(t *testing.T) {
 	dir := t.TempDir()
-	cfgBytes := `{"baseToken":"bas_test","trackerTableId":"tbl_tr","todoTableId":"tbl_td"}`
+	cfgBytes := `{"baseToken":"bas_test","trackerTableId":"tbl_tr"}`
 	if err := os.WriteFile(filepath.Join(dir, feishuTasksConfigFile), []byte(cfgBytes), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -191,19 +155,7 @@ func TestFeishuTasksServiceCreate(t *testing.T) {
 		return "rec_new_" + tableID, nil
 	}
 
-	snap1, err := svc.Create(context.Background(), FeishuTaskCreateInput{
-		Target: "todo",
-		Title:  "买咖啡豆",
-	})
-	if err != nil {
-		t.Fatalf("create todo failed: %v", err)
-	}
-	if len(snap1.Todos) != 1 || snap1.Todos[0].Title != "买咖啡豆" || snap1.Todos[0].ID != "rec_new_tbl_td" {
-		t.Fatalf("unexpected todos: %+v", snap1.Todos)
-	}
-
-	snap2, err := svc.Create(context.Background(), FeishuTaskCreateInput{
-		Target:   "tracker",
+	snap, err := svc.Create(context.Background(), FeishuTaskCreateInput{
 		Title:    "整理 Q1 方案",
 		Category: "💼 ASA",
 		Priority: "高",
@@ -212,10 +164,10 @@ func TestFeishuTasksServiceCreate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create tracker failed: %v", err)
 	}
-	if len(snap2.Tracker) != 1 || snap2.Tracker[0].Title != "整理 Q1 方案" || snap2.Tracker[0].Priority != "高" {
-		t.Fatalf("unexpected tracker: %+v", snap2.Tracker)
+	if len(snap.Tracker) != 1 || snap.Tracker[0].Title != "整理 Q1 方案" || snap.Tracker[0].Priority != "高" || snap.Tracker[0].ID != "rec_new_tbl_tr" {
+		t.Fatalf("unexpected tracker: %+v", snap.Tracker)
 	}
-	if len(calls) != 2 || calls[0].tableID != "tbl_td" || calls[1].tableID != "tbl_tr" {
+	if len(calls) != 1 || calls[0].tableID != "tbl_tr" {
 		t.Fatalf("unexpected create calls: %+v", calls)
 	}
 }

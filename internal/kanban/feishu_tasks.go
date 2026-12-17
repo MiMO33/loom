@@ -32,12 +32,11 @@ var (
 type FeishuTasksConfig struct {
 	BaseToken      string `json:"baseToken"`
 	TrackerTableID string `json:"trackerTableId"`
-	TodoTableID    string `json:"todoTableId"`
 	BaseURL        string `json:"baseUrl,omitempty"`
 }
 
 func (c FeishuTasksConfig) Configured() bool {
-	return c.BaseToken != "" && (c.TrackerTableID != "" || c.TodoTableID != "")
+	return c.BaseToken != "" && c.TrackerTableID != ""
 }
 
 type FeishuTrackerTask struct {
@@ -53,14 +52,6 @@ type FeishuTrackerTask struct {
 	Children      []FeishuTrackerTask `json:"children,omitempty"`
 }
 
-type FeishuTodoTask struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Status   string `json:"status"`
-	DueDate  string `json:"dueDate,omitempty"`
-	PlanDate string `json:"planDate,omitempty"`
-}
-
 type FeishuTasksSnapshot struct {
 	Configured bool                `json:"configured"`
 	Loading    bool                `json:"loading"`
@@ -68,20 +59,17 @@ type FeishuTasksSnapshot struct {
 	BaseURL    string              `json:"baseUrl,omitempty"`
 	Error      string              `json:"error,omitempty"`
 	Tracker    []FeishuTrackerTask `json:"tracker"`
-	Todos      []FeishuTodoTask    `json:"todos"`
 }
 
 type feishuDiskCache struct {
 	UpdatedAt string              `json:"updatedAt"`
 	Tracker   []FeishuTrackerTask `json:"tracker"`
-	Todos     []FeishuTodoTask    `json:"todos"`
 }
 
 type feishuTableFetcher func(ctx context.Context, baseToken, tableID string) ([]byte, error)
 type feishuRecordCreator func(ctx context.Context, baseToken, tableID string, fields map[string]any) (string, error)
 
 type FeishuTaskCreateInput struct {
-	Target   string `json:"target"` // "todo" | "tracker"
 	Title    string `json:"title"`
 	Category string `json:"category,omitempty"`
 	Priority string `json:"priority,omitempty"`
@@ -96,7 +84,6 @@ type FeishuTasksService struct {
 
 	mu           sync.Mutex
 	tracker      []FeishuTrackerTask
-	todos        []FeishuTodoTask
 	updatedAt    time.Time
 	lastError    string
 	refreshing   bool
@@ -134,15 +121,11 @@ func (s *FeishuTasksService) LoadConfig() FeishuTasksConfig {
 	if v := os.Getenv("LOOM_FEISHU_TRACKER_TABLE_ID"); v != "" {
 		cfg.TrackerTableID = v
 	}
-	if v := os.Getenv("LOOM_FEISHU_TODO_TABLE_ID"); v != "" {
-		cfg.TodoTableID = v
-	}
 	if v := os.Getenv("LOOM_FEISHU_BASE_URL"); v != "" {
 		cfg.BaseURL = v
 	}
 	cfg.BaseToken = strings.TrimSpace(cfg.BaseToken)
 	cfg.TrackerTableID = strings.TrimSpace(cfg.TrackerTableID)
-	cfg.TodoTableID = strings.TrimSpace(cfg.TodoTableID)
 	cfg.BaseURL = strings.TrimSpace(cfg.BaseURL)
 	return cfg
 }
@@ -164,19 +147,17 @@ func (s *FeishuTasksService) loadDiskCache() {
 	}
 	s.mu.Lock()
 	s.tracker = dc.Tracker
-	s.todos = dc.Todos
 	s.updatedAt = ts
 	s.mu.Unlock()
 }
 
-func (s *FeishuTasksService) saveDiskCache(updatedAt time.Time, tracker []FeishuTrackerTask, todos []FeishuTodoTask) {
+func (s *FeishuTasksService) saveDiskCache(updatedAt time.Time, tracker []FeishuTrackerTask) {
 	if s.dataDir == "" {
 		return
 	}
 	dc := feishuDiskCache{
 		UpdatedAt: updatedAt.UTC().Format(time.RFC3339Nano),
 		Tracker:   tracker,
-		Todos:     todos,
 	}
 	b, err := json.MarshalIndent(dc, "", "  ")
 	if err != nil {
@@ -210,15 +191,6 @@ func cloneFeishuTrackerList(in []FeishuTrackerTask) []FeishuTrackerTask {
 	return out
 }
 
-func cloneFeishuTodoList(in []FeishuTodoTask) []FeishuTodoTask {
-	if len(in) == 0 {
-		return []FeishuTodoTask{}
-	}
-	out := make([]FeishuTodoTask, len(in))
-	copy(out, in)
-	return out
-}
-
 func (s *FeishuTasksService) snapshotLocked(cfg FeishuTasksConfig) FeishuTasksSnapshot {
 	snap := FeishuTasksSnapshot{
 		Configured: cfg.Configured(),
@@ -226,7 +198,6 @@ func (s *FeishuTasksService) snapshotLocked(cfg FeishuTasksConfig) FeishuTasksSn
 		BaseURL:    cfg.BaseURL,
 		Error:      s.lastError,
 		Tracker:    cloneFeishuTrackerList(s.tracker),
-		Todos:      cloneFeishuTodoList(s.todos),
 	}
 	if !s.updatedAt.IsZero() {
 		snap.UpdatedAt = s.updatedAt.UTC().Format(time.RFC3339)
@@ -243,7 +214,6 @@ func (s *FeishuTasksService) Get(ctx context.Context, forceRefresh bool) FeishuT
 		return FeishuTasksSnapshot{
 			Configured: false,
 			Tracker:    []FeishuTrackerTask{},
-			Todos:      []FeishuTodoTask{},
 		}
 	}
 
@@ -337,10 +307,10 @@ func (s *FeishuTasksService) startRefreshLocked(cfg FeishuTasksConfig) chan stru
 
 	go func() {
 		defer cancel()
-		tracker, todos, err := s.fetchAll(ctx, cfg)
+		tracker, err := s.fetchTracker(ctx, cfg)
 		fetchedAt := s.now()
 		if err == nil {
-			s.saveDiskCache(fetchedAt, tracker, todos)
+			s.saveDiskCache(fetchedAt, tracker)
 		}
 
 		s.mu.Lock()
@@ -348,7 +318,6 @@ func (s *FeishuTasksService) startRefreshLocked(cfg FeishuTasksConfig) chan stru
 			s.lastError = err.Error()
 		} else {
 			s.tracker = tracker
-			s.todos = todos
 			s.updatedAt = fetchedAt
 			s.lastError = ""
 		}
@@ -361,59 +330,16 @@ func (s *FeishuTasksService) startRefreshLocked(cfg FeishuTasksConfig) chan stru
 	return done
 }
 
-func (s *FeishuTasksService) fetchAll(ctx context.Context, cfg FeishuTasksConfig) ([]FeishuTrackerTask, []FeishuTodoTask, error) {
-	var (
-		wg         sync.WaitGroup
-		tracker    []FeishuTrackerTask
-		todos      []FeishuTodoTask
-		trackerErr error
-		todoErr    error
-	)
-
-	if cfg.TrackerTableID != "" {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			raw, err := s.fetch(ctx, cfg.BaseToken, cfg.TrackerTableID)
-			if err != nil {
-				trackerErr = fmt.Errorf("Tracker 拉取失败：%w", err)
-				return
-			}
-			tracker, err = parseTrackerRecords(raw)
-			if err != nil {
-				trackerErr = fmt.Errorf("Tracker 解析失败：%w", err)
-			}
-		}()
+func (s *FeishuTasksService) fetchTracker(ctx context.Context, cfg FeishuTasksConfig) ([]FeishuTrackerTask, error) {
+	raw, err := s.fetch(ctx, cfg.BaseToken, cfg.TrackerTableID)
+	if err != nil {
+		return nil, fmt.Errorf("Tracker 拉取失败：%w", err)
 	}
-
-	if cfg.TodoTableID != "" {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			raw, err := s.fetch(ctx, cfg.BaseToken, cfg.TodoTableID)
-			if err != nil {
-				todoErr = fmt.Errorf("每日待办拉取失败：%w", err)
-				return
-			}
-			todos, err = parseTodoRecords(raw)
-			if err != nil {
-				todoErr = fmt.Errorf("每日待办解析失败：%w", err)
-			}
-		}()
+	tracker, err := parseTrackerRecords(raw)
+	if err != nil {
+		return nil, fmt.Errorf("Tracker 解析失败：%w", err)
 	}
-
-	wg.Wait()
-
-	if trackerErr != nil && todoErr != nil {
-		return nil, nil, errors.New(trackerErr.Error() + "；" + todoErr.Error())
-	}
-	if trackerErr != nil {
-		return nil, nil, trackerErr
-	}
-	if todoErr != nil {
-		return nil, nil, todoErr
-	}
-	return tracker, todos, nil
+	return tracker, nil
 }
 
 func runLarkRecordList(ctx context.Context, baseToken, tableID string) ([]byte, error) {
@@ -510,7 +436,7 @@ func runLarkRecordCreate(ctx context.Context, baseToken, tableID string, fields 
 	return "", nil
 }
 
-// Create adds a new task to Feishu personal Base (每日待办 or Tracker) and updates local cache immediately.
+// Create adds a new task to Feishu personal Tracker and updates local cache immediately.
 func (s *FeishuTasksService) Create(ctx context.Context, in FeishuTaskCreateInput) (FeishuTasksSnapshot, error) {
 	cfg := s.LoadConfig()
 	if !cfg.Configured() {
@@ -532,104 +458,52 @@ func (s *FeishuTasksService) Create(ctx context.Context, in FeishuTaskCreateInpu
 		}
 	}
 
-	target := strings.TrimSpace(in.Target)
-	if target == "" {
-		if cfg.TodoTableID != "" {
-			target = "todo"
-		} else {
-			target = "tracker"
-		}
-	}
-
 	reqCtx, cancel := context.WithTimeout(ctx, feishuTasksFetchTimeout)
 	defer cancel()
 
-	switch target {
-	case "todo":
-		if cfg.TodoTableID == "" {
-			return FeishuTasksSnapshot{}, Fail("未配置每日待办表 ID", 400)
-		}
-		fields := map[string]any{
-			"任务": title,
-			"状态": []string{"待办"},
-		}
-		if due != "" {
-			fields["截止日期"] = due
-		}
-		recID, err := s.create(reqCtx, cfg.BaseToken, cfg.TodoTableID, fields)
-		if err != nil {
-			return FeishuTasksSnapshot{}, fmt.Errorf("写入每日待办失败：%w", err)
-		}
-		now := s.now()
-		s.mu.Lock()
-		newTodo := FeishuTodoTask{
-			ID:      recID,
-			Title:   title,
-			Status:  "待办",
-			DueDate: due,
-		}
-		s.todos = append([]FeishuTodoTask{newTodo}, s.todos...)
-		s.updatedAt = now
-		s.lastError = ""
-		trackerCopy := cloneFeishuTrackerList(s.tracker)
-		todosCopy := cloneFeishuTodoList(s.todos)
-		snap := s.snapshotLocked(cfg)
-		s.mu.Unlock()
-		s.saveDiskCache(now, trackerCopy, todosCopy)
-		return snap, nil
-
-	case "tracker":
-		if cfg.TrackerTableID == "" {
-			return FeishuTasksSnapshot{}, Fail("未配置 Tracker 表 ID", 400)
-		}
-		category := strings.TrimSpace(in.Category)
-		switch category {
-		case "💼 ASA", "📚 学习", "🏠 日常":
-		default:
-			category = "🏠 日常"
-		}
-		priority := strings.TrimSpace(in.Priority)
-		switch priority {
-		case "高", "中", "低":
-		default:
-			priority = "中"
-		}
-		fields := map[string]any{
-			"任务名": title,
-			"状态":  []string{"未开始"},
-			"类别":  []string{category},
-			"优先级": []string{priority},
-		}
-		if due != "" {
-			fields["截止日期"] = due
-		}
-		recID, err := s.create(reqCtx, cfg.BaseToken, cfg.TrackerTableID, fields)
-		if err != nil {
-			return FeishuTasksSnapshot{}, fmt.Errorf("写入 Tracker 失败：%w", err)
-		}
-		now := s.now()
-		s.mu.Lock()
-		newTask := FeishuTrackerTask{
-			ID:       recID,
-			Title:    title,
-			Status:   "未开始",
-			Priority: priority,
-			Category: category,
-			DueDate:  due,
-		}
-		s.tracker = append([]FeishuTrackerTask{newTask}, s.tracker...)
-		s.updatedAt = now
-		s.lastError = ""
-		trackerCopy := cloneFeishuTrackerList(s.tracker)
-		todosCopy := cloneFeishuTodoList(s.todos)
-		snap := s.snapshotLocked(cfg)
-		s.mu.Unlock()
-		s.saveDiskCache(now, trackerCopy, todosCopy)
-		return snap, nil
-
+	category := strings.TrimSpace(in.Category)
+	switch category {
+	case "💼 ASA", "📚 学习", "🏠 日常":
 	default:
-		return FeishuTasksSnapshot{}, Fail("未知的任务目标表", 400)
+		category = "🏠 日常"
 	}
+	priority := strings.TrimSpace(in.Priority)
+	switch priority {
+	case "高", "中", "低":
+	default:
+		priority = "中"
+	}
+	fields := map[string]any{
+		"任务名": title,
+		"状态":  []string{"未开始"},
+		"类别":  []string{category},
+		"优先级": []string{priority},
+	}
+	if due != "" {
+		fields["截止日期"] = due
+	}
+	recID, err := s.create(reqCtx, cfg.BaseToken, cfg.TrackerTableID, fields)
+	if err != nil {
+		return FeishuTasksSnapshot{}, fmt.Errorf("写入 Tracker 失败：%w", err)
+	}
+	now := s.now()
+	s.mu.Lock()
+	newTask := FeishuTrackerTask{
+		ID:       recID,
+		Title:    title,
+		Status:   "未开始",
+		Priority: priority,
+		Category: category,
+		DueDate:  due,
+	}
+	s.tracker = append([]FeishuTrackerTask{newTask}, s.tracker...)
+	s.updatedAt = now
+	s.lastError = ""
+	trackerCopy := cloneFeishuTrackerList(s.tracker)
+	snap := s.snapshotLocked(cfg)
+	s.mu.Unlock()
+	s.saveDiskCache(now, trackerCopy)
+	return snap, nil
 }
 
 type larkRecordListResp struct {
@@ -873,59 +747,4 @@ func parseTrackerRecords(raw []byte) ([]FeishuTrackerTask, error) {
 
 	sortTrackerItems(top)
 	return top, nil
-}
-
-func parseTodoRecords(raw []byte) ([]FeishuTodoTask, error) {
-	resp, err := decodeLarkRecordList(raw)
-	if err != nil {
-		return nil, err
-	}
-
-	idx := fieldIndexMap(resp.Data.Fields)
-	todos := make([]FeishuTodoTask, 0, len(resp.Data.Data))
-
-	for i, row := range resp.Data.Data {
-		rid := ""
-		if i < len(resp.Data.RecordIDList) {
-			rid = strings.TrimSpace(resp.Data.RecordIDList[i])
-		}
-		title := cellString(cellAt(row, idx, "任务"))
-		if title == "" {
-			continue
-		}
-		status := cellFirstSelect(cellAt(row, idx, "状态"))
-		if status == "已完成" {
-			continue
-		}
-		todos = append(todos, FeishuTodoTask{
-			ID:       rid,
-			Title:    title,
-			Status:   status,
-			DueDate:  extractFeishuDate(cellString(cellAt(row, idx, "截止日期"))),
-			PlanDate: extractFeishuDate(cellString(cellAt(row, idx, "计划日期"))),
-		})
-	}
-
-	sort.SliceStable(todos, func(i, j int) bool {
-		di := todos[i].DueDate
-		if di == "" {
-			di = todos[i].PlanDate
-		}
-		dj := todos[j].DueDate
-		if dj == "" {
-			dj = todos[j].PlanDate
-		}
-		if di == dj {
-			return false
-		}
-		if di == "" {
-			return false
-		}
-		if dj == "" {
-			return true
-		}
-		return di < dj
-	})
-
-	return todos, nil
 }

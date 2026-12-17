@@ -206,7 +206,6 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 			writeJSON(w, http.StatusOK, FeishuTasksSnapshot{
 				Configured: false,
 				Tracker:    []FeishuTrackerTask{},
-				Todos:      []FeishuTodoTask{},
 			})
 			return
 		}

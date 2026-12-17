@@ -169,14 +169,6 @@ export interface FeishuTrackerTask {
   children?: FeishuTrackerTask[];
 }
 
-export interface FeishuTodoTask {
-  id: string;
-  title: string;
-  status: string;
-  dueDate?: string;
-  planDate?: string;
-}
-
 export interface FeishuTasksSnapshot {
   configured: boolean;
   loading: boolean;
@@ -184,7 +176,6 @@ export interface FeishuTasksSnapshot {
   baseUrl?: string;
   error?: string;
   tracker: FeishuTrackerTask[];
-  todos: FeishuTodoTask[];
 }
 
 export interface CcdSessionPreview {

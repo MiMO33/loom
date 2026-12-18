@@ -209,7 +209,11 @@ func (h *host) ShowMainView(view string) {
 			target = "/?view=board&create=1"
 		case "board":
 			target = "/?view=board"
-		case "inbox", "":
+		case "tasks":
+			target = "/?view=tasks"
+		case "inbox":
+			target = "/?view=inbox"
+		case "":
 			target = "/"
 		}
 	}

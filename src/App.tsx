@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowUpRight, Check, ChevronsUpDown, ExternalLink, FileText, Folder, FolderOpen, GitBranch, LoaderCircle, MessageSquare, Play, Plus, RefreshCw, Search, Settings as SettingsIcon, Terminal, Trash2, X } from 'lucide-react';
-import type { Board, CcdSessionsSnapshot, Health, SettingsView, Task, TaskStatus } from '../shared/types';
+import type { Board, CcdSessionsSnapshot, FeishuTasksSnapshot, Health, SettingsView, Task, TaskStatus } from '../shared/types';
 import { toolLabels } from '../shared/types';
 import { api, applyThemeAndZoom, chooseFolder, confirmAction, copyText, currentPageZoom, date, post, removeProject, removeTask, selectProject, setTaskArchived, shortPath } from './api';
 import { SessionRow, ToolMark } from './components';
 import { TaskEditor } from './editor';
 import { TaskDetail } from './details';
+import { FeishuTasksView } from './feishu-tasks';
 import { getMailBadge, latestAssistantMessage, MailInbox } from './mail';
 import { TrayPanel } from './panel';
 import { SessionsForest } from './sessions';
@@ -49,12 +50,14 @@ function MainApp() {
   const [board, setBoard] = useState<Board>({ tasks: [], revision: -1 });
   const [ccdSessions, setCcdSessions] = useState<CcdSessionsSnapshot | null>(null);
   const [ccdLoaded, setCcdLoaded] = useState(false);
+  const [feishuTasks, setFeishuTasks] = useState<FeishuTasksSnapshot | null>(null);
+  const [feishuLoaded, setFeishuLoaded] = useState(false);
   const [health, setHealth] = useState<Health>();
   const [settingsView, setSettingsView] = useState<SettingsView>();
-  const [view, setView] = useState<'sessions' | 'inbox' | 'board' | 'settings'>(() => {
+  const [view, setView] = useState<'sessions' | 'inbox' | 'board' | 'tasks' | 'settings'>(() => {
     const params = new URLSearchParams(window.location.search);
     const param = params.get('view');
-    if (param === 'settings' || param === 'board' || param === 'inbox' || param === 'sessions') return param;
+    if (param === 'settings' || param === 'board' || param === 'inbox' || param === 'sessions' || param === 'tasks') return param;
     if (params.get('open')) return 'inbox';
     return 'sessions';
   });
@@ -90,10 +93,11 @@ function MainApp() {
   const [contextMenu, setContextMenu] = useState<{ task: Task; x: number; y: number }>();
   const modalRef = useRef<HTMLElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
-  const prevViewRef = useRef<'sessions' | 'inbox' | 'board'>(
-    view === 'board' ? 'board' : view === 'inbox' ? 'inbox' : 'sessions',
+  const prevViewRef = useRef<'sessions' | 'inbox' | 'board' | 'tasks'>(
+    view === 'board' ? 'board' : view === 'inbox' ? 'inbox' : view === 'tasks' ? 'tasks' : 'sessions',
   );
   const ccdSigRef = useRef('');
+  const feishuWaitRef = useRef(false);
   const projectsWrapRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const editorDirtyRef = useRef(false);
@@ -218,7 +222,25 @@ function MainApp() {
     }
   }, []);
 
-  const switchView = useCallback((next: 'sessions' | 'inbox' | 'board' | 'settings') => {
+  const refreshFeishuTasks = useCallback(async (force = false) => {
+    try {
+      const data = await api<FeishuTasksSnapshot>(force ? '/feishu-tasks?refresh=1' : '/feishu-tasks');
+      setFeishuTasks(data);
+    } catch (error) {
+      setFeishuTasks(prev => ({
+        configured: prev?.configured ?? true,
+        loading: false,
+        updatedAt: prev?.updatedAt,
+        baseUrl: prev?.baseUrl,
+        error: (error as Error).message || '拉取飞书任务失败',
+        tracker: prev?.tracker ?? [],
+      }));
+    } finally {
+      setFeishuLoaded(true);
+    }
+  }, []);
+
+  const switchView = useCallback((next: 'sessions' | 'inbox' | 'board' | 'tasks' | 'settings') => {
     setView(current => {
       if (next === 'settings' && current !== 'settings') {
         prevViewRef.current = current;
@@ -234,7 +256,7 @@ function MainApp() {
       if (!url.searchParams.get('tab')) {
         url.searchParams.set('tab', savedTab);
       }
-    } else if (next === 'board' || next === 'inbox') {
+    } else if (next === 'board' || next === 'inbox' || next === 'tasks') {
       url.searchParams.set('view', next);
       url.searchParams.delete('tab');
     } else {
@@ -274,6 +296,7 @@ function MainApp() {
 
     void refresh();
     void refreshCcdSessions();
+    void refreshFeishuTasks(false);
     void refreshHealth(false);
     void refreshSettings();
     if (!document.hidden) startTimers();
@@ -285,6 +308,7 @@ function MainApp() {
         setNow(Date.now());
         void refresh();
         void refreshCcdSessions();
+        void refreshFeishuTasks(false);
         startTimers();
       }
     };
@@ -292,10 +316,12 @@ function MainApp() {
       setNow(Date.now());
       void refresh();
       void refreshCcdSessions();
+      void refreshFeishuTasks(false);
     };
     const onDevReload = () => {
       void refresh();
       void refreshCcdSessions();
+      void refreshFeishuTasks(false);
       void refreshSettings();
     };
     document.addEventListener('visibilitychange', onVisibility);
@@ -307,7 +333,21 @@ function MainApp() {
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('loom:dev-reload', onDevReload);
     };
-  }, [refresh, refreshCcdSessions, refreshHealth, refreshSettings]);
+  }, [refresh, refreshCcdSessions, refreshFeishuTasks, refreshHealth, refreshSettings]);
+
+  useEffect(() => {
+    if (view === 'tasks') {
+      void refreshFeishuTasks(false);
+    }
+  }, [view, refreshFeishuTasks]);
+
+  useEffect(() => {
+    if (!feishuTasks?.loading || feishuWaitRef.current) return;
+    feishuWaitRef.current = true;
+    void refreshFeishuTasks(true).finally(() => {
+      feishuWaitRef.current = false;
+    });
+  }, [feishuTasks?.loading, refreshFeishuTasks]);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(''), 4000); return () => clearTimeout(timer); }, [toast]);
   useEffect(() => {
     function key(event: KeyboardEvent) {
@@ -709,9 +749,20 @@ function MainApp() {
         >
           看板
         </button>
+        <button
+          type="button"
+          className={view === 'tasks' ? 'on' : ''}
+          aria-current={view === 'tasks' ? 'page' : undefined}
+          onClick={() => switchView('tasks')}
+        >
+          任务
+          {(feishuTasks?.tracker?.length ?? 0) > 0 && (
+            <span className="nav-count">{feishuTasks!.tracker.length}</span>
+          )}
+        </button>
       </nav>
       <div className="header-actions">
-        {view === 'board' && (
+        {(view === 'board' || view === 'tasks') && (
           <label className="search-field"><Search size={13} /><input aria-label="搜索任务" placeholder="搜索任务…" value={query} onChange={event => setQuery(event.target.value)} />{query && <button className="icon-button" aria-label="清空搜索" onClick={() => setQuery('')}><X size={12} /></button>}</label>
         )}
         <button
@@ -765,6 +816,15 @@ function MainApp() {
       />
     ) : view === 'sessions' ? (
       <SessionsForest snapshot={ccdSessions} loaded={ccdLoaded} refresh={refreshCcdSessions} />
+    ) : view === 'tasks' ? (
+      <FeishuTasksView
+        snapshot={feishuTasks}
+        loaded={feishuLoaded}
+        query={query}
+        onRefresh={refreshFeishuTasks}
+        onUpdated={setFeishuTasks}
+        notify={setToast}
+      />
     ) : view === 'inbox' ? (
       <MailInbox
         tasks={board.tasks}

@@ -760,7 +760,11 @@ export function TrayPanel() {
             className="panel-icon-btn"
             title="在浏览器中打开 Loom"
             aria-label="在浏览器中打开 Loom"
-            onClick={() => void openMainFromPanel({ view: tab === 'board' ? 'board' : tab === 'inbox' ? 'inbox' : '' })}
+            onClick={() =>
+              void openMainFromPanel({
+                view: tab === 'board' ? 'board' : tab === 'inbox' ? 'inbox' : tab === 'tasks' ? 'tasks' : '',
+              })
+            }
           >
             <ExternalLink size={13.5} />
           </button>

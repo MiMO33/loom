@@ -17,9 +17,10 @@ import (
 )
 
 const (
-	feishuTasksConfigFile  = "feishu-tasks.json"
-	feishuTasksCacheFile   = "feishu-tasks-cache.json"
-	feishuTasksCacheTTL    = 2 * time.Minute
+	feishuTasksConfigFile   = "feishu-tasks.json"
+	feishuTasksCacheFile    = "feishu-tasks-cache.json"
+	feishuTasksCacheTTL     = 2 * time.Minute
+	feishuTasksFailBackoff  = 1 * time.Minute
 	feishuTasksPollPeriod   = 5 * time.Minute
 	feishuTasksFetchTimeout = 25 * time.Second
 )
@@ -77,14 +78,16 @@ type FeishuTaskCreateInput struct {
 }
 
 type FeishuTasksService struct {
-	dataDir string
-	fetch   feishuTableFetcher
-	create  feishuRecordCreator
-	now     func() time.Time
+	dataDir  string
+	fetch    feishuTableFetcher
+	create   feishuRecordCreator
+	now      func() time.Time
+	OnUpdate func()
 
 	mu           sync.Mutex
 	tracker      []FeishuTrackerTask
 	updatedAt    time.Time
+	lastFailedAt time.Time
 	lastError    string
 	refreshing   bool
 	refreshDone  chan struct{}
@@ -218,9 +221,11 @@ func (s *FeishuTasksService) Get(ctx context.Context, forceRefresh bool) FeishuT
 	}
 
 	s.mu.Lock()
-	stale := s.updatedAt.IsZero() || s.now().Sub(s.updatedAt) >= feishuTasksCacheTTL
+	now := s.now()
+	stale := s.updatedAt.IsZero() || now.Sub(s.updatedAt) >= feishuTasksCacheTTL
+	inBackoff := !s.lastFailedAt.IsZero() && now.Sub(s.lastFailedAt) < feishuTasksFailBackoff
 	var waitCh chan struct{}
-	if forceRefresh || stale {
+	if forceRefresh || (stale && !inBackoff) {
 		if s.refreshing {
 			waitCh = s.refreshDone
 		} else {
@@ -316,15 +321,21 @@ func (s *FeishuTasksService) startRefreshLocked(cfg FeishuTasksConfig) chan stru
 		s.mu.Lock()
 		if err != nil {
 			s.lastError = err.Error()
+			s.lastFailedAt = fetchedAt
 		} else {
 			s.tracker = tracker
 			s.updatedAt = fetchedAt
+			s.lastFailedAt = time.Time{}
 			s.lastError = ""
 		}
 		s.refreshing = false
 		s.cancelActive = nil
 		close(done)
+		onUpdate := s.OnUpdate
 		s.mu.Unlock()
+		if onUpdate != nil {
+			onUpdate()
+		}
 	}()
 
 	return done
@@ -501,8 +512,12 @@ func (s *FeishuTasksService) Create(ctx context.Context, in FeishuTaskCreateInpu
 	s.lastError = ""
 	trackerCopy := cloneFeishuTrackerList(s.tracker)
 	snap := s.snapshotLocked(cfg)
+	onUpdate := s.OnUpdate
 	s.mu.Unlock()
 	s.saveDiskCache(now, trackerCopy)
+	if onUpdate != nil {
+		onUpdate()
+	}
 	return snap, nil
 }
 
@@ -676,7 +691,6 @@ func parseTrackerRecords(raw []byte) ([]FeishuTrackerTask, error) {
 	}
 
 	entries := make([]rawEntry, 0, len(resp.Data.Data))
-	byID := make(map[string]*FeishuTrackerTask, len(resp.Data.Data))
 
 	for i, row := range resp.Data.Data {
 		rid := ""
@@ -702,47 +716,67 @@ func parseTrackerRecords(raw []byte) ([]FeishuTrackerTask, error) {
 		})
 	}
 
+	indexByID := make(map[string]int, len(entries))
 	for i := range entries {
 		if entries[i].item.ID != "" {
-			byID[entries[i].item.ID] = &entries[i].item
+			indexByID[entries[i].item.ID] = i
 		}
 	}
 
-	isChild := make([]bool, len(entries))
+	parentOf := make([]int, len(entries))
+	for i := range parentOf {
+		parentOf[i] = -1
+	}
+	childrenOf := make([][]int, len(entries))
 	for i := range entries {
-		e := &entries[i]
-		for _, pid := range e.parentIDs {
-			if pid == "" || pid == e.item.ID {
+		for _, pid := range entries[i].parentIDs {
+			if pid == "" || pid == entries[i].item.ID {
 				continue
 			}
-			parent, ok := byID[pid]
-			if !ok {
+			pIdx, ok := indexByID[pid]
+			if !ok || pIdx == i {
 				continue
 			}
-			parent.TotalChildren++
-			if e.item.Status == "已完成" {
-				parent.DoneChildren++
-			} else {
-				parent.Children = append(parent.Children, e.item)
-			}
-			isChild[i] = true
+			parentOf[i] = pIdx
+			childrenOf[pIdx] = append(childrenOf[pIdx], i)
 			break
 		}
 	}
 
+	var buildNode func(idx int, path map[int]bool) FeishuTrackerTask
+	buildNode = func(i int, path map[int]bool) FeishuTrackerTask {
+		node := entries[i].item
+		node.Children = nil
+		node.TotalChildren = 0
+		node.DoneChildren = 0
+		path[i] = true
+		for _, ci := range childrenOf[i] {
+			if path[ci] {
+				continue
+			}
+			node.TotalChildren++
+			if entries[ci].item.Status == "已完成" {
+				node.DoneChildren++
+				continue
+			}
+			node.Children = append(node.Children, buildNode(ci, path))
+		}
+		delete(path, i)
+		if len(node.Children) > 0 {
+			sortTrackerItems(node.Children)
+		}
+		return node
+	}
+
 	top := make([]FeishuTrackerTask, 0, len(entries))
 	for i := range entries {
-		if isChild[i] {
+		if parentOf[i] != -1 {
 			continue
 		}
-		item := entries[i].item
-		if item.Status == "已完成" {
+		if entries[i].item.Status == "已完成" {
 			continue
 		}
-		if len(item.Children) > 0 {
-			sortTrackerItems(item.Children)
-		}
-		top = append(top, item)
+		top = append(top, buildNode(i, make(map[int]bool)))
 	}
 
 	sortTrackerItems(top)

@@ -109,6 +109,7 @@ func (h *host) makePanel() *application.WebviewWindow {
 	})
 	w.OnWindowEvent(events.Mac.WindowHide, func(*application.WindowEvent) {
 		h.panelHiddenAt.Store(time.Now().UnixMilli())
+		w.ExecJS("window.dispatchEvent(new CustomEvent('loom:panel-hidden'))")
 	})
 	return w
 }
@@ -116,6 +117,7 @@ func (h *host) makePanel() *application.WebviewWindow {
 func (h *host) hidePanelSync() {
 	if h.panel != nil && windowOpen(h.panel) {
 		h.panelHiddenAt.Store(time.Now().UnixMilli())
+		h.panel.ExecJS("window.dispatchEvent(new CustomEvent('loom:panel-hidden'))")
 		h.panel.Hide()
 	}
 }

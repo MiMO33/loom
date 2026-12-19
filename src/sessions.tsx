@@ -39,6 +39,7 @@ interface TreeRowProps {
   root: CcdSessionNode;
   collapsed: Set<string>;
   activeIds: Set<string> | null;
+  locatedId: string | null;
   onToggle: (id: string) => void;
   onSelect: (id: string) => void;
   onArchive: (node: CcdSessionNode) => void;
@@ -49,6 +50,7 @@ function SessionTreeRow({
   root,
   collapsed,
   activeIds,
+  locatedId,
   onToggle,
   onSelect,
   onArchive,
@@ -218,11 +220,12 @@ function SessionTreeRow({
           return (
             <div
               key={node.id}
+              data-session-id={node.id}
               ref={el => {
                 if (el) nodeRefs.current.set(node.id, el);
                 else nodeRefs.current.delete(node.id);
               }}
-              className={`st-node ${isDimmed ? 'dimmed' : ''}`}
+              className={`st-node ${isDimmed ? 'dimmed' : ''} ${locatedId === node.id ? 'is-located' : ''}`}
               style={{ left: pos.x, top: pos.y }}
               tabIndex={0}
               role="button"
@@ -290,15 +293,35 @@ function SessionTreeRow({
   );
 }
 
+export interface SessionReturnTask {
+  id: string;
+  title: string;
+}
+
 interface SessionsForestProps {
   snapshot: CcdSessionsSnapshot | null;
   loaded: boolean;
   refresh: () => Promise<void>;
+  focusSessionId?: string | null;
+  returnTask?: SessionReturnTask | null;
+  onReturnTask?: () => void;
+  onClearReturnTask?: () => void;
+  onConsumedFocus?: () => void;
 }
 
-export function SessionsForest({ snapshot, loaded, refresh }: SessionsForestProps) {
+export function SessionsForest({
+  snapshot,
+  loaded,
+  refresh,
+  focusSessionId,
+  returnTask,
+  onReturnTask,
+  onClearReturnTask,
+  onConsumedFocus,
+}: SessionsForestProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [locatedId, setLocatedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [popover, setPopover] = useState<{
     nodeId: string;
@@ -314,6 +337,7 @@ export function SessionsForest({ snapshot, loaded, refresh }: SessionsForestProp
   const [undoArchived, setUndoArchived] = useState<{ id: string; title: string } | null>(null);
   const undoTimerRef = useRef<number | undefined>(undefined);
   const popoverHideRef = useRef<number | undefined>(undefined);
+  const locateTimerRef = useRef<number | undefined>(undefined);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const trees = snapshot?.trees ?? [];
@@ -342,6 +366,46 @@ export function SessionsForest({ snapshot, loaded, refresh }: SessionsForestProp
   }, [selectedId]);
 
   useEffect(() => {
+    if (!focusSessionId || !nodeIndex.has(focusSessionId)) return;
+    setPopover(null);
+    setSelectedId(focusSessionId);
+    onConsumedFocus?.();
+  }, [focusSessionId, nodeIndex, onConsumedFocus]);
+
+  const backToGraph = useCallback(() => {
+    const targetId = selectedId;
+    setSelectedId(null);
+    onClearReturnTask?.();
+    if (!targetId || !nodeIndex.has(targetId)) return;
+
+    // 展开所有祖先节点，确保主/子会话在关系图中可见。
+    const ancestors: string[] = [];
+    let cur = parentIndex.get(targetId);
+    while (cur) {
+      ancestors.push(cur.id);
+      cur = parentIndex.get(cur.id);
+    }
+    if (ancestors.length > 0) {
+      setCollapsed(prev => {
+        const next = new Set(prev);
+        ancestors.forEach(aid => next.delete(aid));
+        return next;
+      });
+    }
+
+    setLocatedId(targetId);
+    if (locateTimerRef.current !== undefined) window.clearTimeout(locateTimerRef.current);
+    locateTimerRef.current = window.setTimeout(() => setLocatedId(null), 2000);
+
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        const el = document.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(targetId)}"]`);
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+      });
+    });
+  }, [selectedId, nodeIndex, parentIndex, onClearReturnTask]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && selectedId) {
         const active = document.activeElement as HTMLElement | null;
@@ -349,16 +413,17 @@ export function SessionsForest({ snapshot, loaded, refresh }: SessionsForestProp
           active.blur();
           return;
         }
-        setSelectedId(null);
+        backToGraph();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectedId]);
+  }, [selectedId, backToGraph]);
 
   useEffect(() => () => {
     if (undoTimerRef.current !== undefined) window.clearTimeout(undoTimerRef.current);
     if (popoverHideRef.current !== undefined) window.clearTimeout(popoverHideRef.current);
+    if (locateTimerRef.current !== undefined) window.clearTimeout(locateTimerRef.current);
   }, []);
 
   const cancelPopoverHide = useCallback(() => {
@@ -503,10 +568,24 @@ export function SessionsForest({ snapshot, loaded, refresh }: SessionsForestProp
       <div className="st-reader-shell">
         <div className="st-reader-topbar">
           <div className="st-reader-bar-left">
+            {returnTask && onReturnTask && (
+              <>
+                <button
+                  type="button"
+                  className="st-back-btn st-return-task-btn"
+                  title={`返回任务：${returnTask.title}`}
+                  onClick={onReturnTask}
+                >
+                  <ArrowLeft size={15} />
+                  <span>返回任务</span>
+                </button>
+                <span className="st-bar-sep" aria-hidden="true" />
+              </>
+            )}
             <button
               type="button"
               className="st-back-btn"
-              onClick={() => setSelectedId(null)}
+              onClick={backToGraph}
             >
               <ArrowLeft size={15} />
               <span>返回关系图</span>
@@ -685,6 +764,7 @@ export function SessionsForest({ snapshot, loaded, refresh }: SessionsForestProp
               root={root}
               collapsed={collapsed}
               activeIds={activeIds}
+              locatedId={locatedId}
               onToggle={toggleNode}
               onSelect={id => {
                 setPopover(null);

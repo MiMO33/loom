@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, ArchiveRestore, ArrowUpRight, Check, ChevronsUpDown, ExternalLink, FileText, Folder, FolderOpen, GitBranch, LoaderCircle, MessageSquare, Play, Plus, RefreshCw, Search, Settings as SettingsIcon, Terminal, Trash2, X } from 'lucide-react';
-import type { Board, CcdSessionsSnapshot, FeishuTasksSnapshot, Health, SettingsView, Task, TaskStatus } from '../shared/types';
+import type { Board, CcdSessionsSnapshot, FeishuTasksSnapshot, Health, SettingsView, Task, TaskSessionLinksSnapshot, TaskStatus } from '../shared/types';
 import { toolLabels } from '../shared/types';
-import { api, applyThemeAndZoom, chooseFolder, confirmAction, copyText, currentPageZoom, date, post, removeProject, removeTask, selectProject, setTaskArchived, shortPath } from './api';
+import { api, applyThemeAndZoom, chooseFolder, confirmAction, copyText, currentPageZoom, date, post, removeProject, removeTask, selectProject, setTaskArchived, shortPath, trackUsage } from './api';
 import { SessionRow, ToolMark } from './components';
 import { TaskEditor } from './editor';
 import { TaskDetail } from './details';
 import { FeishuTasksView } from './feishu-tasks';
 import { getMailBadge, latestAssistantMessage, MailInbox } from './mail';
 import { TrayPanel } from './panel';
-import { SessionsForest } from './sessions';
+import { SessionsForest, type SessionReturnTask } from './sessions';
 import { SettingsPage } from './settings';
 
 function cleanPreview(text?: string): string {
@@ -52,6 +52,10 @@ function MainApp() {
   const [ccdLoaded, setCcdLoaded] = useState(false);
   const [feishuTasks, setFeishuTasks] = useState<FeishuTasksSnapshot | null>(null);
   const [feishuLoaded, setFeishuLoaded] = useState(false);
+  const [taskLinks, setTaskLinks] = useState<TaskSessionLinksSnapshot | null>(null);
+  const [selectedFeishuTaskId, setSelectedFeishuTaskId] = useState<string | null>(null);
+  const [focusSessionId, setFocusSessionId] = useState<string | null>(null);
+  const [sessionReturnTask, setSessionReturnTask] = useState<SessionReturnTask | null>(null);
   const [health, setHealth] = useState<Health>();
   const [settingsView, setSettingsView] = useState<SettingsView>();
   const [view, setView] = useState<'sessions' | 'inbox' | 'board' | 'tasks' | 'settings'>(() => {
@@ -98,6 +102,7 @@ function MainApp() {
   );
   const ccdSigRef = useRef('');
   const feishuWaitRef = useRef(false);
+  const taskLinksSeqRef = useRef(0);
   const projectsWrapRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
   const editorDirtyRef = useRef(false);
@@ -240,7 +245,23 @@ function MainApp() {
     }
   }, []);
 
+  const refreshTaskLinks = useCallback(async (force = false) => {
+    const seq = ++taskLinksSeqRef.current;
+    try {
+      const data = await api<TaskSessionLinksSnapshot>(force ? '/task-links?refresh=1' : '/task-links');
+      if (seq === taskLinksSeqRef.current) {
+        setTaskLinks(data);
+      }
+    } catch {
+      // 忽略临时错误，保留已有匹配结果。
+    }
+  }, []);
+
   const switchView = useCallback((next: 'sessions' | 'inbox' | 'board' | 'tasks' | 'settings') => {
+    trackUsage(`view.${next}`);
+    if (next !== 'sessions') {
+      setSessionReturnTask(null);
+    }
     setView(current => {
       if (next === 'settings' && current !== 'settings') {
         prevViewRef.current = current;
@@ -266,50 +287,107 @@ function MainApp() {
     window.history.replaceState(null, '', url.toString());
   }, []);
 
-  useEffect(() => {
-    let poll: number | undefined;
-    let timer: number | undefined;
+  const handleJumpSession = useCallback(
+    (sessionId: string, fromTask: SessionReturnTask) => {
+      setSessionReturnTask(fromTask);
+      setFocusSessionId(sessionId);
+      setView('sessions');
+      prevViewRef.current = 'sessions';
+      const url = new URL(window.location.href);
+      url.searchParams.delete('view');
+      url.searchParams.delete('tab');
+      window.history.replaceState(null, '', url.toString());
+    },
+    [],
+  );
 
-    const startTimers = () => {
-      if (poll === undefined) {
-        poll = window.setInterval(() => {
-          if (!document.hidden) {
-            void refresh();
-            void refreshCcdSessions();
-          }
-        }, 1800);
-      }
-      if (timer === undefined) {
-        timer = window.setInterval(() => setNow(Date.now()), 1000);
-      }
+  const handleReturnToTask = useCallback(() => {
+    if (!sessionReturnTask) return;
+    const targetTaskId = sessionReturnTask.id;
+    setSessionReturnTask(null);
+    setSelectedFeishuTaskId(targetTaskId);
+    setView('tasks');
+    prevViewRef.current = 'tasks';
+    const url = new URL(window.location.href);
+    url.searchParams.set('view', 'tasks');
+    url.searchParams.delete('tab');
+    window.history.replaceState(null, '', url.toString());
+  }, [sessionReturnTask]);
+
+  const clearConsumedFocus = useCallback(() => {
+    setFocusSessionId(null);
+  }, []);
+
+  // 仅当看板存在运行中任务时开启 1 秒耗时计时器，空闲时零前端定时器。
+  const hasDoingBoardTask = board.tasks.some(t => t.status === 'doing');
+  useEffect(() => {
+    if (!hasDoingBoardTask) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) setNow(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [hasDoingBoardTask]);
+
+  // 改用 SSE 事件推送替代高频轮询；切到后台时断开连接，回到前台或重连时自动同步。
+  useEffect(() => {
+    let es: EventSource | null = null;
+    let openedOnce = false;
+
+    const connectSSE = () => {
+      if (es || document.hidden || typeof EventSource === 'undefined') return;
+      const source = new EventSource('/api/events');
+      source.addEventListener('open', () => {
+        if (openedOnce) {
+          void refresh();
+          void refreshCcdSessions();
+          void refreshFeishuTasks(false);
+          void refreshTaskLinks(false);
+        }
+        openedOnce = true;
+      });
+      source.addEventListener('change', event => {
+        const topic = (event as MessageEvent<string>).data;
+        if (topic === 'board') {
+          void refresh();
+        } else if (topic === 'ccd') {
+          void refreshCcdSessions();
+          void refreshTaskLinks(false);
+        } else if (topic === 'feishu') {
+          void refreshFeishuTasks(false);
+          void refreshTaskLinks(false);
+        } else if (topic === 'links') {
+          void refreshTaskLinks(false);
+        }
+      });
+      es = source;
     };
-    const stopTimers = () => {
-      if (poll !== undefined) {
-        window.clearInterval(poll);
-        poll = undefined;
-      }
-      if (timer !== undefined) {
-        window.clearInterval(timer);
-        timer = undefined;
+
+    const disconnectSSE = () => {
+      if (es) {
+        es.close();
+        es = null;
       }
     };
 
     void refresh();
     void refreshCcdSessions();
     void refreshFeishuTasks(false);
+    void refreshTaskLinks(false);
     void refreshHealth(false);
     void refreshSettings();
-    if (!document.hidden) startTimers();
+    trackUsage(`view.${view}`);
+    if (!document.hidden) connectSSE();
 
     const onVisibility = () => {
       if (document.hidden) {
-        stopTimers();
+        disconnectSSE();
       } else {
         setNow(Date.now());
         void refresh();
         void refreshCcdSessions();
         void refreshFeishuTasks(false);
-        startTimers();
+        void refreshTaskLinks(false);
+        connectSSE();
       }
     };
     const onFocus = () => {
@@ -317,29 +395,32 @@ function MainApp() {
       void refresh();
       void refreshCcdSessions();
       void refreshFeishuTasks(false);
+      void refreshTaskLinks(false);
     };
     const onDevReload = () => {
       void refresh();
       void refreshCcdSessions();
       void refreshFeishuTasks(false);
+      void refreshTaskLinks(false);
       void refreshSettings();
     };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('focus', onFocus);
     window.addEventListener('loom:dev-reload', onDevReload);
     return () => {
-      stopTimers();
+      disconnectSSE();
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('loom:dev-reload', onDevReload);
     };
-  }, [refresh, refreshCcdSessions, refreshFeishuTasks, refreshHealth, refreshSettings]);
+  }, [refresh, refreshCcdSessions, refreshFeishuTasks, refreshTaskLinks, refreshHealth, refreshSettings]);
 
   useEffect(() => {
     if (view === 'tasks') {
       void refreshFeishuTasks(false);
+      void refreshTaskLinks(false);
     }
-  }, [view, refreshFeishuTasks]);
+  }, [view, refreshFeishuTasks, refreshTaskLinks]);
 
   useEffect(() => {
     if (!feishuTasks?.loading || feishuWaitRef.current) return;
@@ -633,7 +714,7 @@ function MainApp() {
     );
   }
 
-  return <div className={`app-shell ${view === 'inbox' || view === 'sessions' ? 'is-inbox' : ''}`}>
+  return <div className={`app-shell ${view === 'inbox' || view === 'sessions' || view === 'tasks' ? 'is-inbox' : ''}`}>
     <header className="app-header">
       <div className="header-left">
         <div className="brand">
@@ -815,13 +896,28 @@ function MainApp() {
         notify={setToast}
       />
     ) : view === 'sessions' ? (
-      <SessionsForest snapshot={ccdSessions} loaded={ccdLoaded} refresh={refreshCcdSessions} />
+      <SessionsForest
+        snapshot={ccdSessions}
+        loaded={ccdLoaded}
+        refresh={refreshCcdSessions}
+        focusSessionId={focusSessionId}
+        returnTask={sessionReturnTask}
+        onReturnTask={handleReturnToTask}
+        onClearReturnTask={() => setSessionReturnTask(null)}
+        onConsumedFocus={clearConsumedFocus}
+      />
     ) : view === 'tasks' ? (
       <FeishuTasksView
         snapshot={feishuTasks}
         loaded={feishuLoaded}
         query={query}
+        ccdSessions={ccdSessions}
+        taskLinks={taskLinks}
+        selectedTaskId={selectedFeishuTaskId}
+        onSelectTask={setSelectedFeishuTaskId}
+        onJumpSession={handleJumpSession}
         onRefresh={refreshFeishuTasks}
+        onRefreshLinks={refreshTaskLinks}
         onUpdated={setFeishuTasks}
         notify={setToast}
       />

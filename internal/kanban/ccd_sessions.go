@@ -95,8 +95,17 @@ type ccdActiveRun struct {
 	lastError string
 }
 
+type cachedSessionFile struct {
+	modTimeNano int64
+	size        int64
+	valid       bool
+	archived    bool
+	rec         ccdSessionRecord
+}
+
 var (
 	ccdCacheMu        sync.Mutex
+	ccdSessionFiles   = map[string]cachedSessionFile{}
 	ccdTranscriptPath = map[string]string{}
 	ccdTranscriptData = map[string]cachedTranscript{}
 
@@ -137,29 +146,156 @@ func ReadCcdSessions() CcdSessionsSnapshot {
 	return readCcdSessionsFrom(sessionsRoot, projectsRoot)
 }
 
-func readCcdSessionsFrom(sessionsRoot, projectsRoot string) CcdSessionsSnapshot {
-	matches, _ := filepath.Glob(filepath.Join(sessionsRoot, "*", "*", "local_*.json"))
-	if len(matches) == 0 {
-		return CcdSessionsSnapshot{UpdatedAt: NowISO(), Trees: []*CcdSessionNode{}}
+func loadCachedSessionFile(path string) (ccdSessionRecord, bool) {
+	st, err := os.Stat(path)
+	if err != nil {
+		ccdCacheMu.Lock()
+		delete(ccdSessionFiles, path)
+		ccdCacheMu.Unlock()
+		return ccdSessionRecord{}, false
 	}
 
-	records := make(map[string]*ccdSessionRecord, len(matches))
-	for _, path := range matches {
-		b, err := os.ReadFile(path)
+	modNano := st.ModTime().UnixNano()
+	size := st.Size()
+
+	ccdCacheMu.Lock()
+	if cached, ok := ccdSessionFiles[path]; ok && cached.modTimeNano == modNano && cached.size == size {
+		ccdCacheMu.Unlock()
+		if !cached.valid || cached.archived {
+			return ccdSessionRecord{}, false
+		}
+		return cached.rec, true
+	}
+	ccdCacheMu.Unlock()
+
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ccdSessionRecord{}, false
+	}
+
+	var rec ccdSessionRecord
+	if err := json.Unmarshal(b, &rec); err != nil {
+		ccdCacheMu.Lock()
+		ccdSessionFiles[path] = cachedSessionFile{modTimeNano: modNano, size: size, valid: false}
+		ccdCacheMu.Unlock()
+		return ccdSessionRecord{}, false
+	}
+
+	valid := rec.SessionID != ""
+	ccdCacheMu.Lock()
+	ccdSessionFiles[path] = cachedSessionFile{
+		modTimeNano: modNano,
+		size:        size,
+		valid:       valid,
+		archived:    rec.IsArchived,
+		rec:         rec,
+	}
+	ccdCacheMu.Unlock()
+
+	if !valid || rec.IsArchived {
+		return ccdSessionRecord{}, false
+	}
+	return rec, true
+}
+
+// CcdQuickSignature builds a lightweight stat-only fingerprint of Claude Desktop session files
+// and active transcripts without reading file contents, used to trigger SSE push on real changes.
+func CcdQuickSignature() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	sessionsRoot := filepath.Join(home, "Library", "Application Support", "Claude-3p", "claude-code-sessions")
+	matches, _ := filepath.Glob(filepath.Join(sessionsRoot, "*", "*", "local_*.json"))
+	sort.Strings(matches)
+
+	var b strings.Builder
+	b.Grow(len(matches) * 8)
+
+	// Hash count + mtime/size of every session file (stat only) + cached active transcripts in deterministic order.
+	var totalFiles, maxMod int64
+	activeCount := 0
+	for _, p := range matches {
+		st, err := os.Stat(p)
 		if err != nil {
 			continue
 		}
-		var rec ccdSessionRecord
-		if err := json.Unmarshal(b, &rec); err != nil {
+		totalFiles++
+		m := st.ModTime().UnixNano()
+		if m > maxMod {
+			maxMod = m
+		}
+		ccdCacheMu.Lock()
+		cached, ok := ccdSessionFiles[p]
+		ccdCacheMu.Unlock()
+		if !ok || cached.modTimeNano != m || cached.size != st.Size() || (cached.valid && !cached.archived) {
+			activeCount++
+			fmt.Fprintf(&b, "%s:%d:%d|", filepath.Base(p), m, st.Size())
+		}
+	}
+
+	ccdCacheMu.Lock()
+	transcriptPaths := make([]string, 0, len(ccdTranscriptPath))
+	for _, tp := range ccdTranscriptPath {
+		if tp != "" {
+			transcriptPaths = append(transcriptPaths, tp)
+		}
+	}
+	ccdCacheMu.Unlock()
+	sort.Strings(transcriptPaths)
+	for _, tp := range transcriptPaths {
+		if st, err := os.Stat(tp); err == nil {
+			fmt.Fprintf(&b, "t:%s:%d:%d|", filepath.Base(tp), st.ModTime().UnixNano(), st.Size())
+		}
+	}
+
+	ccdRunMu.Lock()
+	runIDs := make([]string, 0, len(ccdRuns))
+	for id := range ccdRuns {
+		runIDs = append(runIDs, id)
+	}
+	sort.Strings(runIDs)
+	for _, id := range runIDs {
+		if run := ccdRuns[id]; run != nil {
+			fmt.Fprintf(&b, "r:%s:%v:%d|", id, run.running, run.startedAt)
+		}
+	}
+	ccdRunMu.Unlock()
+
+	return fmt.Sprintf("n=%d;m=%d;%d;%s", totalFiles, maxMod, activeCount, b.String())
+}
+
+func readCcdSessionsFrom(sessionsRoot, projectsRoot string) CcdSessionsSnapshot {
+	matches, _ := filepath.Glob(filepath.Join(sessionsRoot, "*", "*", "local_*.json"))
+
+	seenPaths := make(map[string]struct{}, len(matches))
+	records := make(map[string]*ccdSessionRecord, 32)
+	for _, path := range matches {
+		seenPaths[path] = struct{}{}
+		rec, ok := loadCachedSessionFile(path)
+		if !ok {
 			continue
 		}
-		if rec.SessionID == "" || rec.IsArchived {
-			continue
-		}
-		if existing, ok := records[rec.SessionID]; !ok || rec.LastActivityAt > existing.LastActivityAt {
+		if existing, exists := records[rec.SessionID]; !exists || rec.LastActivityAt > existing.LastActivityAt {
 			copyRec := rec
 			records[rec.SessionID] = &copyRec
 		}
+	}
+
+	// Evict deleted session files under this root from cache (including when the last file is removed).
+	prefix := filepath.Clean(sessionsRoot) + string(filepath.Separator)
+	ccdCacheMu.Lock()
+	for p := range ccdSessionFiles {
+		if strings.HasPrefix(p, prefix) {
+			if _, ok := seenPaths[p]; !ok {
+				delete(ccdSessionFiles, p)
+			}
+		}
+	}
+	ccdCacheMu.Unlock()
+
+	if len(records) == 0 {
+		return CcdSessionsSnapshot{UpdatedAt: NowISO(), Trees: []*CcdSessionNode{}}
 	}
 
 	if len(records) == 0 {
@@ -619,7 +755,7 @@ func previewURLFilename(raw string) string {
 
 func getCachedPreviewHubItems() []previewHubItem {
 	previewHubMu.Lock()
-	if time.Since(previewHubFetched) < 4*time.Second && previewHubItems != nil {
+	if time.Since(previewHubFetched) < 15*time.Second && previewHubItems != nil {
 		out := append([]previewHubItem(nil), previewHubItems...)
 		previewHubMu.Unlock()
 		return out

@@ -51,6 +51,31 @@ func TestParseTrackerRecords(t *testing.T) {
 	}
 }
 
+func TestParseTrackerRecordsNestedHierarchy(t *testing.T) {
+	raw := `{
+	  "ok": true,
+	  "data": {
+	    "fields": ["任务名", "类别", "父记录", "状态", "优先级"],
+	    "record_id_list": ["recRoot", "recMid", "recLeaf"],
+	    "data": [
+	      ["根任务", ["💼 ASA"], null, ["进行中"], ["中"]],
+	      ["中层子任务", ["💼 ASA"], [{"id": "recRoot"}], ["进行中"], ["中"]],
+	      ["三层孙任务", ["💼 ASA"], [{"id": "recMid"}], ["未开始"], ["高"]]
+	    ]
+	  }
+	}`
+	tracker, err := parseTrackerRecords([]byte(raw))
+	if err != nil {
+		t.Fatalf("parseTrackerRecords failed: %v", err)
+	}
+	if len(tracker) != 1 || len(tracker[0].Children) != 1 || len(tracker[0].Children[0].Children) != 1 {
+		t.Fatalf("expected 3-level tree, got: %+v", tracker)
+	}
+	if tracker[0].Children[0].Children[0].ID != "recLeaf" {
+		t.Fatalf("unexpected leaf node: %+v", tracker[0].Children[0].Children[0])
+	}
+}
+
 func TestFeishuTasksServiceCachingAndFallback(t *testing.T) {
 	dir := t.TempDir()
 	svc := NewFeishuTasksService(dir)

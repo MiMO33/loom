@@ -208,6 +208,18 @@ export interface CcdSessionsSnapshot {
   trees: CcdSessionNode[];
 }
 
+export interface TaskSessionMatch {
+  sessionId: string;
+  source: 'code' | 'llm';
+}
+
+export interface TaskSessionLinksSnapshot {
+  links: Record<string, TaskSessionMatch[]>;
+  pending: boolean;
+  model?: string;
+  updatedAt?: string;
+}
+
 export interface ToolHealth { available: boolean; version: string }
 export interface Health {
   tools: Record<Tool | 'tmux' | 'git' | 'gh', ToolHealth>;

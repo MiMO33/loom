@@ -81,6 +81,9 @@ type Manager struct {
 	Options     ManagerOptions
 	Store       *Store
 	FeishuTasks *FeishuTasksService
+	Events      *EventBroker
+	Usage       *UsageStats
+	TaskLinks   *TaskLinksService
 	OnTaskEnd   func(TaskNotifyEvent)
 	mu          sync.Mutex
 	ticking     bool
@@ -90,6 +93,7 @@ type Manager struct {
 	repoLocks   map[string]bool
 	awakeMode   int
 	awakeCancel func()
+	wakeCh      chan struct{}
 	stopCh      chan struct{}
 	stopOnce    sync.Once
 	tickWg      sync.WaitGroup
@@ -100,32 +104,92 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Manager{
+	events := NewEventBroker()
+	usage := NewUsageStats(store.Root)
+	feishu := NewFeishuTasksService(store.Root)
+	taskLinks := NewTaskLinksService(store.Root, usage, events)
+
+	m := &Manager{
 		Options:     opts,
 		Store:       store,
-		FeishuTasks: NewFeishuTasksService(store.Root),
+		FeishuTasks: feishu,
+		Events:      events,
+		Usage:       usage,
+		TaskLinks:   taskLinks,
 		completing:  make(map[string]bool),
 		launching:   make(map[string]bool),
 		repoLocks:   make(map[string]bool),
+		wakeCh:      make(chan struct{}, 1),
 		stopCh:      make(chan struct{}),
-	}, nil
+	}
+	store.OnSave = func() {
+		events.Publish("board")
+		m.Wake()
+	}
+	feishu.OnUpdate = func() {
+		events.Publish("feishu")
+	}
+	return m, nil
 }
 
 func (m *Manager) Lock()   { m.mu.Lock() }
 func (m *Manager) Unlock() { m.mu.Unlock() }
+
+func (m *Manager) Wake() {
+	if m == nil || m.wakeCh == nil {
+		return
+	}
+	select {
+	case m.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (m *Manager) hasActiveWork() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.launching) > 0 || len(m.completing) > 0 || m.awakeMode != 0 {
+		return true
+	}
+	for _, t := range m.Store.Data.Tasks {
+		if t.Status == StatusDoing || t.Archive.Status == "running" {
+			return true
+		}
+		for _, s := range t.Sessions {
+			if s.Status != SessionEnded {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func (m *Manager) Start() {
 	m.tickWg.Add(1)
 	go func() {
 		defer m.tickWg.Done()
 		_ = m.Tick()
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
 		for {
+			if !m.hasActiveWork() {
+				// 无运行中看板任务时彻底休眠，等待事件唤醒，避免每秒空转。
+				select {
+				case <-m.stopCh:
+					return
+				case <-m.wakeCh:
+					_ = m.Tick()
+				}
+				continue
+			}
+
+			timer := time.NewTimer(time.Second)
 			select {
 			case <-m.stopCh:
+				timer.Stop()
 				return
-			case <-ticker.C:
+			case <-m.wakeCh:
+				timer.Stop()
+				_ = m.Tick()
+			case <-timer.C:
 				_ = m.Tick()
 			}
 		}
@@ -133,6 +197,52 @@ func (m *Manager) Start() {
 	if m.FeishuTasks != nil {
 		m.FeishuTasks.StartBackgroundLoop(m.stopCh, &m.tickWg)
 	}
+	if m.Events != nil {
+		m.startCcdWatcher()
+	}
+}
+
+func (m *Manager) StopCh() <-chan struct{} {
+	return m.stopCh
+}
+
+func (m *Manager) startCcdWatcher() {
+	m.tickWg.Add(1)
+	go func() {
+		defer m.tickWg.Done()
+		lastSig := ""
+		for {
+			if !m.Events.WaitForSubscriber(m.stopCh) {
+				return
+			}
+			// 客户端接入后立即建立指纹基线，避免错过首次 3 秒窗口内的变更。
+			sig := CcdQuickSignature()
+			if lastSig != "" && sig != lastSig {
+				m.Events.Publish("ccd")
+			}
+			lastSig = sig
+
+			// 仅在有前端连接时以纯 Stat 指纹检测 Claude 会话变更，零 ReadFile。
+			ticker := time.NewTicker(3 * time.Second)
+			for m.Events.SubscriberCount() > 0 {
+				select {
+				case <-m.stopCh:
+					ticker.Stop()
+					return
+				case <-ticker.C:
+					if m.Events.SubscriberCount() == 0 {
+						break
+					}
+					sig = CcdQuickSignature()
+					if sig != lastSig {
+						lastSig = sig
+						m.Events.Publish("ccd")
+					}
+				}
+			}
+			ticker.Stop()
+		}
+	}()
 }
 
 func (m *Manager) Close() {
@@ -141,6 +251,12 @@ func (m *Manager) Close() {
 	})
 	// 等待后台 Tick 轮询彻底退出后再清理 caffeinate，杜绝竞态重拉。
 	m.tickWg.Wait()
+	if m.Usage != nil {
+		m.Usage.Flush()
+	}
+	if m.TaskLinks != nil {
+		m.TaskLinks.Flush()
+	}
 	m.mu.Lock()
 	m.closed = true
 	if m.awakeCancel != nil {
@@ -1021,6 +1137,7 @@ func (m *Manager) Authenticate(ev Event, token string) error {
 		_, _ = f.Write(append(line, '\n'))
 		_ = f.Close()
 	}
+	m.Wake()
 	go func() { _ = m.Tick() }()
 	return nil
 }

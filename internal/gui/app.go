@@ -136,11 +136,13 @@ func resolveAppDir(cwd string) string {
 func registerPreviewHubAsync(baseURL, cwd string) {
 	dir := resolveAppDir(cwd)
 	go func() {
-		payload, err := json.Marshal(map[string]string{
-			"id":    "loom",
-			"title": "Loom",
-			"url":   baseURL,
-			"cwd":   dir,
+		payload, err := json.Marshal(map[string]any{
+			"id":     "loom",
+			"title":  "Loom",
+			"url":    baseURL,
+			"cwd":    dir,
+			"pinned": true,
+			"system": true,
 		})
 		if err != nil {
 			return
@@ -407,8 +409,25 @@ func Run(version string, openWeb bool) error {
 			}
 		}
 		lastLabel := ""
+		if manager != nil && manager.Events != nil {
+			sub := manager.Events.SubscribeInternal()
+			defer sub.Close()
+			updateStatus(&lastLabel)
+			for {
+				select {
+				case <-manager.StopCh():
+					return
+				case <-sub.Notify():
+					for _, topic := range sub.Drain() {
+						if topic == "board" {
+							updateStatus(&lastLabel)
+						}
+					}
+				}
+			}
+		}
 		updateStatus(&lastLabel)
-		ticker := time.NewTicker(2 * time.Second)
+		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
 		for range ticker.C {
 			updateStatus(&lastLabel)

@@ -10,6 +10,16 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const post = <T>(path: string, body: unknown = {}) => api<T>(path, { method: 'POST', body: JSON.stringify(body) });
 
+export function trackUsage(event: string) {
+  void fetch('/api/usage/event', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Agent-Kanban': '1' },
+    body: JSON.stringify({ event }),
+  }).catch(() => {
+    // 计数上报失败静默忽略，绝不影响交互。
+  });
+}
+
 export const removeTask = (id: string) => api<{ deleted: boolean }>(`/tasks/${id}`, { method: 'DELETE' });
 
 export const openMainFromPanel = (opts: { view?: string; taskId?: string } = {}) =>

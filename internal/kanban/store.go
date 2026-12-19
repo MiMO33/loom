@@ -37,8 +37,9 @@ type Database struct {
 }
 
 type Store struct {
-	Root string
-	Data Database
+	Root   string
+	Data   Database
+	OnSave func()
 }
 
 // DefaultDataDir returns ~/.loom (or LOOM_DATA_DIR / AGENT_KANBAN_DATA_DIR),
@@ -293,6 +294,9 @@ func (s *Store) Save() {
 		_ = os.Remove(tmp)
 		log.Printf("loom store: rename %s failed: %v", tmp, err)
 		return
+	}
+	if s.OnSave != nil {
+		s.OnSave()
 	}
 }
 

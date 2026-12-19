@@ -224,44 +224,97 @@ export function TrayPanel() {
   }, [draftTitle, draftDesc, draftSavedTaskId, board.settings, activeProjectDir]);
 
   useEffect(() => {
-    let poll: number | undefined;
+    let es: EventSource | null = null;
+    let fallbackPoll: number | undefined;
+    let visible = !document.hidden;
 
-    const startPoll = () => {
-      if (poll !== undefined) return;
-      poll = window.setInterval(() => {
-        if (!document.hidden) {
+    const stopUpdates = () => {
+      if (es) {
+        es.close();
+        es = null;
+      }
+      if (fallbackPoll !== undefined) {
+        window.clearInterval(fallbackPoll);
+        fallbackPoll = undefined;
+      }
+    };
+
+    const startFallbackPoll = () => {
+      if (fallbackPoll !== undefined || !visible) return;
+      fallbackPoll = window.setInterval(() => {
+        if (visible && !document.hidden) {
           void refresh();
           void refreshCcdSessions();
+          if (tabRef.current === 'tasks') void refreshFeishuTasks(false);
         }
-      }, 2500);
+      }, 8000);
     };
-    const stopPoll = () => {
-      if (poll !== undefined) {
-        window.clearInterval(poll);
-        poll = undefined;
+
+    let openedOnce = false;
+    const startUpdates = () => {
+      if (!visible || document.hidden) return;
+      if (es || fallbackPoll !== undefined) return;
+      if (typeof EventSource === 'undefined') {
+        startFallbackPoll();
+        return;
       }
+      const source = new EventSource('/api/events');
+      source.addEventListener('open', () => {
+        if (openedOnce && visible) {
+          void refresh();
+          void refreshCcdSessions();
+          if (tabRef.current === 'tasks') void refreshFeishuTasks(false);
+        }
+        openedOnce = true;
+      });
+      source.addEventListener('change', event => {
+        if (!visible) return;
+        const topic = (event as MessageEvent<string>).data;
+        if (topic === 'board') {
+          void refresh();
+        } else if (topic === 'ccd') {
+          void refreshCcdSessions();
+        } else if (topic === 'feishu') {
+          void refreshFeishuTasks(false);
+        }
+      });
+      source.onerror = () => {
+        // 若 Wails 自定义协议下 SSE 不可用，则降级为可见期低频兜底（隐藏时彻底停掉）。
+        if (source.readyState === EventSource.CLOSED) {
+          source.close();
+          if (es === source) es = null;
+          startFallbackPoll();
+        }
+      };
+      es = source;
     };
 
     void refresh();
     void refreshCcdSessions();
     void refreshFeishuTasks(false);
-    if (!document.hidden) startPoll();
+    if (visible) startUpdates();
 
     const onVisibility = () => {
-      if (document.hidden) {
-        stopPoll();
+      visible = !document.hidden;
+      if (!visible) {
+        stopUpdates();
       } else {
         void refresh();
         void refreshCcdSessions();
         if (tabRef.current === 'tasks') void refreshFeishuTasks(false);
-        startPoll();
+        startUpdates();
       }
     };
+    const onHidden = () => {
+      visible = false;
+      stopUpdates();
+    };
     const onShown = () => {
+      visible = true;
       void refresh();
       void refreshCcdSessions();
       void refreshFeishuTasks(false);
-      startPoll();
+      startUpdates();
       if (previewStatusRef.current === 'ready') {
         sendPreviewMessage({ type: 'preview-hub:refresh' });
       } else if (tabRef.current === 'preview' && previewStatusRef.current === 'offline') {
@@ -296,13 +349,15 @@ export function TrayPanel() {
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('loom:panel-hidden', onHidden);
     window.addEventListener('loom:panel-shown', onShown);
     window.addEventListener('loom:dev-reload', onDevReload);
     window.addEventListener('loom:panel-tab', onPanelTab);
     window.addEventListener('loom:settings-changed', onSettingsChanged);
     return () => {
-      stopPoll();
+      stopUpdates();
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('loom:panel-hidden', onHidden);
       window.removeEventListener('loom:panel-shown', onShown);
       window.removeEventListener('loom:dev-reload', onDevReload);
       window.removeEventListener('loom:panel-tab', onPanelTab);
@@ -315,14 +370,6 @@ export function TrayPanel() {
       void refreshFeishuTasks(false);
     }
   }, [composing, tab, refreshFeishuTasks]);
-
-  useEffect(() => {
-    if (!feishuTasks?.loading) return;
-    const t = window.setInterval(() => {
-      if (!document.hidden) void refreshFeishuTasks(false);
-    }, 1200);
-    return () => window.clearInterval(t);
-  }, [feishuTasks?.loading, refreshFeishuTasks]);
 
   useEffect(() => {
     if (!toast) return;

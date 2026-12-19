@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -124,6 +125,78 @@ func validateModeValue(m Mode) bool {
 func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 	mux := http.NewServeMux()
 
+	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
+		flusher, ok := w.(http.Flusher)
+		if !ok || manager.Events == nil {
+			writeErr(w, Fail("当前环境不支持事件流", http.StatusNotImplemented))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, ": connected\n\n")
+		flusher.Flush()
+
+		sub := manager.Events.Subscribe()
+		defer sub.Close()
+
+		ping := time.NewTicker(30 * time.Second)
+		defer ping.Stop()
+
+		ctx := r.Context()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-sub.Notify():
+				for _, topic := range sub.Drain() {
+					_, err := fmt.Fprintf(w, "event: change\ndata: %s\n\n", topic)
+					if err != nil {
+						return
+					}
+				}
+				flusher.Flush()
+			case <-ping.C:
+				if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+					return
+				}
+				flusher.Flush()
+			}
+		}
+	})
+
+	mux.HandleFunc("GET /api/task-links", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if manager.TaskLinks == nil || manager.FeishuTasks == nil {
+			writeJSON(w, http.StatusOK, TaskSessionLinksSnapshot{Links: map[string][]TaskSessionMatch{}})
+			return
+		}
+		force := r.URL.Query().Get("refresh") == "1"
+		feishuSnap := manager.FeishuTasks.Get(r.Context(), false)
+		ccdSnap := ReadCcdSessions()
+		writeJSON(w, http.StatusOK, manager.TaskLinks.Compute(feishuSnap.Tracker, ccdSnap, force))
+	})
+
+	mux.HandleFunc("GET /api/usage", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, manager.Usage.Snapshot())
+	})
+
+	mux.HandleFunc("POST /api/usage/event", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Event string `json:"event"`
+		}
+		if err := decodeBody(r, &in); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if manager.Usage != nil {
+			manager.Usage.Record(in.Event)
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
 	mux.HandleFunc("GET /api/ccd-sessions", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, ReadCcdSessions())
@@ -145,6 +218,9 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 			writeErr(w, err)
 			return
 		}
+		if manager.Events != nil {
+			manager.Events.Publish("ccd")
+		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "archived": archived})
 	})
 
@@ -164,6 +240,9 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 			writeErr(w, err)
 			return
 		}
+		if manager.Events != nil {
+			manager.Events.Publish("ccd")
+		}
 		writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
 	})
 
@@ -178,6 +257,9 @@ func NewAPIHandler(manager *Manager, desktop DesktopBridge) http.Handler {
 		if err := DeletePreviewHubItem(in.ID); err != nil {
 			writeErr(w, err)
 			return
+		}
+		if manager.Events != nil {
+			manager.Events.Publish("ccd")
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})

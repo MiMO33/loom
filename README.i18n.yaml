@@ -3,22 +3,25 @@
 # After editing either side, bring the other along and re-record with:
 #   npm run verify-translation-pairing -- --write README.md
 /loom:
-  en: f25950a627a3d84b
-  zh: e32d3e8af734f96d
-/loom/build-and-launch-macos-only:
-  en: 4a8a79c038585cfa
-  zh: 2dfcdddb4bc094fe
-/loom/usage:
-  en: 96af08ba4f6ffc19
-  zh: 1339daac155d7202
-/loom/usage/tools-and-hooks:
+  en: f39213592afe2901
+  zh: 58fba6b79740af66
+/loom/highlights:
+  en: bf87de4f55f7d06d
+  zh: dd9df5121f7df0c3
+/loom/quick-start-macos-only:
+  en: 75dc7916f8e96c80
+  zh: dc635222c34160a5
+/loom/workspace-views:
+  en: f25f1d2d2092b8a7
+  zh: 6f144a1220e2fb64
+/loom/workspace-views/tools-and-hooks:
   en: 967fc7f6dae7d094
   zh: d9c8c49e7fc43a29
-/loom/usage/reporting-output-files:
-  en: 4ad7eb4c43931940
-  zh: 45f626e7416058aa
+/loom/workspace-views/reporting-output-files:
+  en: 94b60b8d53170771
+  zh: f325fff0da3911ad
 /loom/local-data:
-  en: 66b254ca21ac0c77
+  en: 8dada4bb1076b399
   zh: 583dde598cdc9b79
 /loom/verification:
   en: 80937328f4f7b240

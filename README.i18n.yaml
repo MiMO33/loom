@@ -3,26 +3,29 @@
 # After editing either side, bring the other along and re-record with:
 #   npm run verify-translation-pairing -- --write README.md
 /loom:
-  en: f39213592afe2901
-  zh: 58fba6b79740af66
-/loom/highlights:
-  en: bf87de4f55f7d06d
-  zh: dd9df5121f7df0c3
-/loom/quick-start-macos-only:
-  en: 75dc7916f8e96c80
-  zh: dc635222c34160a5
+  en: d7d328a48f321695
+  zh: 1025c31bdc14f3e7
+/loom/why-loom:
+  en: 73a85e3f929d751c
+  zh: 21bfac727cde503c
+/loom/why-loom/engineering-trade-offs-at-a-glance:
+  en: 1850295b08a76dc2
+  zh: b7abbdb948bd6668
 /loom/workspace-views:
-  en: f25f1d2d2092b8a7
-  zh: 6f144a1220e2fb64
-/loom/workspace-views/tools-and-hooks:
+  en: d15361598f56aae7
+  zh: 0dd5c04620377e44
+/loom/quick-start-macos-only:
+  en: 901d73cb862695f4
+  zh: f2d74dc985b08b6f
+/loom/quick-start-macos-only/tools-and-hooks:
   en: 967fc7f6dae7d094
   zh: d9c8c49e7fc43a29
-/loom/workspace-views/reporting-output-files:
+/loom/quick-start-macos-only/reporting-output-files:
   en: 94b60b8d53170771
-  zh: f325fff0da3911ad
+  zh: 2c9cc100444e9005
 /loom/local-data:
-  en: 8dada4bb1076b399
-  zh: 583dde598cdc9b79
+  en: 51570b8c3a9ab0f0
+  zh: 502119704a281474
 /loom/verification:
   en: 80937328f4f7b240
   zh: f88454c968d631e0

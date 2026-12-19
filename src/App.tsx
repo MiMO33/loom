@@ -8,6 +8,7 @@ import { TaskEditor } from './editor';
 import { TaskDetail } from './details';
 import { FeishuTasksView } from './feishu-tasks';
 import { getMailBadge, latestAssistantMessage, MailInbox } from './mail';
+import { useLang } from './i18n';
 import { TrayPanel } from './panel';
 import { SessionsForest, type SessionReturnTask } from './sessions';
 import { SettingsPage } from './settings';
@@ -47,6 +48,8 @@ export default function App() {
 }
 
 function MainApp() {
+  const [lang] = useLang();
+  const isEn = lang === 'en';
   const [board, setBoard] = useState<Board>({ tasks: [], revision: -1 });
   const [ccdSessions, setCcdSessions] = useState<CcdSessionsSnapshot | null>(null);
   const [ccdLoaded, setCcdLoaded] = useState(false);
@@ -739,7 +742,7 @@ function MainApp() {
               <Folder size={13} />
             </span>
             <span className="project-trigger-label">
-              {activeProjectDir ? shortPath(activeProjectDir) : '选择项目'}
+              {activeProjectDir ? shortPath(activeProjectDir) : (isEn ? 'Select project' : '选择项目')}
             </span>
             <ChevronsUpDown size={13} className="project-trigger-caret" aria-hidden="true" />
           </button>
@@ -799,14 +802,14 @@ function MainApp() {
           )}
         </div>
       </div>
-      <nav className="header-nav" aria-label="主视图切换">
+      <nav className="header-nav" aria-label={isEn ? 'Primary views' : '主视图切换'}>
         <button
           type="button"
           className={view === 'sessions' ? 'on' : ''}
           aria-current={view === 'sessions' ? 'page' : undefined}
           onClick={() => switchView('sessions')}
         >
-          会话
+          {isEn ? 'Sessions' : '会话'}
           {(ccdSessions?.count ?? 0) > 0 && (
             <span className="nav-count">{ccdSessions!.count}</span>
           )}
@@ -817,7 +820,7 @@ function MainApp() {
           aria-current={view === 'inbox' ? 'page' : undefined}
           onClick={() => switchView('inbox')}
         >
-          收件箱
+          {isEn ? 'Inbox' : '收件箱'}
           {board.tasks.filter(t => t.status === 'waiting').length > 0 && (
             <span className="nav-badge">{board.tasks.filter(t => t.status === 'waiting').length}</span>
           )}
@@ -828,7 +831,7 @@ function MainApp() {
           aria-current={view === 'board' ? 'page' : undefined}
           onClick={() => switchView('board')}
         >
-          看板
+          {isEn ? 'Board' : '看板'}
         </button>
         <button
           type="button"
@@ -836,7 +839,7 @@ function MainApp() {
           aria-current={view === 'tasks' ? 'page' : undefined}
           onClick={() => switchView('tasks')}
         >
-          任务
+          {isEn ? 'Tasks' : '任务'}
           {(feishuTasks?.tracker?.length ?? 0) > 0 && (
             <span className="nav-count">{feishuTasks!.tracker.length}</span>
           )}
@@ -844,12 +847,12 @@ function MainApp() {
       </nav>
       <div className="header-actions">
         {(view === 'board' || view === 'tasks') && (
-          <label className="search-field"><Search size={13} /><input aria-label="搜索任务" placeholder="搜索任务…" value={query} onChange={event => setQuery(event.target.value)} />{query && <button className="icon-button" aria-label="清空搜索" onClick={() => setQuery('')}><X size={12} /></button>}</label>
+          <label className="search-field"><Search size={13} /><input aria-label={isEn ? 'Search tasks' : '搜索任务'} placeholder={isEn ? 'Search tasks…' : '搜索任务…'} value={query} onChange={event => setQuery(event.target.value)} />{query && <button className="icon-button" aria-label={isEn ? 'Clear search' : '清空搜索'} onClick={() => setQuery('')}><X size={12} /></button>}</label>
         )}
         <button
           type="button"
           className="button primary small header-dispatch-btn"
-          title="派发新任务"
+          title={isEn ? 'Dispatch new task' : '派发新任务'}
           onClick={() => {
             editorDirtyRef.current = false;
             setCreating(true);
@@ -857,14 +860,14 @@ function MainApp() {
           }}
         >
           <Plus size={13} />
-          <span>派发任务</span>
+          <span>{isEn ? 'New Task' : '派发任务'}</span>
         </button>
         <button
           type="button"
           id="prefs"
           className={`icon-button prefs-button ${view === 'settings' ? 'on' : ''}`}
-          title="设置 (⌘,)"
-          aria-label="设置"
+          title={isEn ? 'Settings (⌘,)' : '设置 (⌘,)'}
+          aria-label={isEn ? 'Settings' : '设置'}
           aria-pressed={view === 'settings'}
           onClick={() => {
             if (view === 'settings') {

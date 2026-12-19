@@ -8,6 +8,7 @@ import type {
   TaskSessionLinksSnapshot,
 } from '../shared/types';
 import { openExternal, post, trackUsage } from './api';
+import { localizeTaskCategory, localizeTaskPriority, localizeTaskStatus, localizeSessionRelation, useLang, type Lang } from './i18n';
 
 type TrackerCategory = '🏠 日常' | '💼 ASA' | '📚 学习';
 
@@ -80,16 +81,18 @@ function dotClassFor(status?: string): string {
   return 'todo';
 }
 
-function filterTaskTree(task: FeishuTrackerTask, needle: string): FeishuTrackerTask | null {
+function filterTaskTree(task: FeishuTrackerTask, needle: string, lang: Lang): FeishuTrackerTask | null {
   if (!needle) return task;
   const selfHit =
     task.title.toLowerCase().includes(needle) ||
     (task.category || '').toLowerCase().includes(needle) ||
-    (task.status || '').toLowerCase().includes(needle);
+    localizeTaskCategory(task.category, lang).toLowerCase().includes(needle) ||
+    (task.status || '').toLowerCase().includes(needle) ||
+    localizeTaskStatus(task.status, lang).toLowerCase().includes(needle);
   if (selfHit) return task;
 
   const matchedChildren = (task.children ?? [])
-    .map(child => filterTaskTree(child, needle))
+    .map(child => filterTaskTree(child, needle, lang))
     .filter((child): child is FeishuTrackerTask => child !== null);
 
   if (matchedChildren.length === 0) return null;
@@ -113,10 +116,18 @@ function buildTreeNode(
   };
 }
 
-function childSummaryText(task: FeishuTrackerTask): string {
+function childSummaryText(task: FeishuTrackerTask, lang: Lang): string {
   const total = task.totalChildren ?? 0;
   if (total <= 0) return '';
+  if (lang === 'en') {
+    return task.doneChildren ? `${task.doneChildren}/${total} done` : `${total} sub-tasks`;
+  }
   return task.doneChildren ? `${task.doneChildren}/${total} 完成` : `${total} 子项`;
+}
+
+function sessionCountText(count: number, lang: Lang): string {
+  if (lang === 'en') return count === 1 ? '1 session' : `${count} sessions`;
+  return `${count} 会话`;
 }
 
 function countSubtreeSessions(node: CcdSessionNode): { count: number; working: boolean } {
@@ -132,6 +143,7 @@ function countSubtreeSessions(node: CcdSessionNode): { count: number; working: b
 
 interface TaskTreeRowProps {
   root: TaskTreeNode;
+  lang: Lang;
   today: string;
   expanded: Set<string>;
   activeKeys: Set<string> | null;
@@ -144,6 +156,7 @@ interface TaskTreeRowProps {
 
 function TaskTreeRow({
   root,
+  lang,
   today,
   expanded,
   activeKeys,
@@ -296,9 +309,10 @@ function TaskTreeRow({
           const hasChildren = node.children.length > 0;
           const isExpanded = expanded.has(node.key);
           const overdue = Boolean(task.dueDate && task.dueDate < today);
-          const summary = childSummaryText(task);
+          const summary = childSummaryText(task, lang);
           const badge = sessionBadges.get(task.id);
           const hasMeta = Boolean(task.category || summary || (badge && badge.count > 0));
+          const isEn = lang === 'en';
 
           return (
             <div
@@ -311,7 +325,7 @@ function TaskTreeRow({
               style={{ left: pos.x, top: pos.y }}
               tabIndex={0}
               role="button"
-              aria-label={`查看任务详情：${task.title}`}
+              aria-label={isEn ? `Open task: ${task.title}` : `查看任务详情：${task.title}`}
               onClick={e => {
                 e.stopPropagation();
                 onSelect(task.id || node.key);
@@ -328,10 +342,10 @@ function TaskTreeRow({
               <div className="st-node-top">
                 <span className="st-state">
                   <i className={`st-dot ${dotClassFor(task.status)}`} />
-                  {task.status || '未开始'}
+                  {localizeTaskStatus(task.status, lang)}
                 </span>
                 <span className="st-node-top-right">
-                  {task.priority === '高' && <span className="st-task-prio">高优</span>}
+                  {task.priority === '高' && <span className="st-task-prio">{isEn ? 'High' : '高优'}</span>}
                   {task.dueDate && (
                     <span className={`st-time ${overdue ? 'is-overdue' : ''}`}>
                       {shortDate(task.dueDate)}
@@ -341,8 +355,8 @@ function TaskTreeRow({
                     <button
                       type="button"
                       className="st-task-ext-btn"
-                      title="在飞书打开"
-                      aria-label={`在飞书打开：${task.title}`}
+                      title={isEn ? 'Open source doc' : '在飞书打开'}
+                      aria-label={isEn ? `Open source doc: ${task.title}` : `在飞书打开：${task.title}`}
                       onClick={e => {
                         e.stopPropagation();
                         onOpenExternal(targetUrl);
@@ -360,12 +374,12 @@ function TaskTreeRow({
 
               {hasMeta && (
                 <div className="st-task-meta">
-                  {task.category && <span>{task.category}</span>}
+                  {task.category && <span>{localizeTaskCategory(task.category, lang)}</span>}
                   {summary && <span>{summary}</span>}
                   {badge && badge.count > 0 && (
                     <span className={`st-task-sess-badge ${badge.working ? 'is-working' : ''}`}>
                       {badge.working && <i className="st-dot working" aria-hidden="true" />}
-                      {badge.count} 会话
+                      {sessionCountText(badge.count, lang)}
                     </span>
                   )}
                 </div>
@@ -375,7 +389,7 @@ function TaskTreeRow({
                 <button
                   type="button"
                   className={`st-toggle ${isExpanded ? '' : 'collapsed'}`}
-                  aria-label={isExpanded ? '收起子任务' : '展开子任务'}
+                  aria-label={isExpanded ? (isEn ? 'Collapse sub-tasks' : '收起子任务') : (isEn ? 'Expand sub-tasks' : '展开子任务')}
                   onClick={e => {
                     e.stopPropagation();
                     onToggle(node.key);
@@ -394,14 +408,16 @@ function TaskTreeRow({
 
 interface SessionCardTreeProps {
   node: CcdSessionNode;
+  lang: Lang;
   depth: number;
   source?: 'code' | 'llm';
   onJump: (sessionId: string) => void;
   onOpenClaude: (link: string) => void;
 }
 
-function LinkedSessionCardTree({ node, depth, source, onJump, onOpenClaude }: SessionCardTreeProps) {
+function LinkedSessionCardTree({ node, lang, depth, source, onJump, onOpenClaude }: SessionCardTreeProps) {
   const isWorking = node.state === 'working';
+  const isEn = lang === 'en';
   return (
     <div className={`st-linked-tree ${depth > 0 ? 'is-child' : ''}`}>
       <div
@@ -419,11 +435,15 @@ function LinkedSessionCardTree({ node, depth, source, onJump, onOpenClaude }: Se
         <div className="st-linked-top">
           <span className="st-state">
             <i className={`st-dot ${isWorking ? 'working' : 'idle'}`} />
-            {isWorking ? '运行中' : '空闲'}
+            {isWorking ? (isEn ? 'Running' : '运行中') : (isEn ? 'Idle' : '空闲')}
           </span>
-          <span className="st-linked-rel">{depth === 0 ? node.relation : node.edgeLabel || '子会话'}</span>
+          <span className="st-linked-rel">
+            {depth === 0
+              ? localizeSessionRelation(node.relation, lang)
+              : (isEn ? (node.edgeLabel === 'fork' ? 'fork' : 'sub-session') : (node.edgeLabel || '子会话'))}
+          </span>
           {depth === 0 && source && (
-            <span className="st-linked-source">{source === 'code' ? '编号' : 'AI'}</span>
+            <span className="st-linked-source">{source === 'code' ? (isEn ? 'ID' : '编号') : 'AI'}</span>
           )}
           <span className="st-linked-right">
             {node.repo && <span className="st-linked-repo">{node.repo}</span>}
@@ -431,8 +451,8 @@ function LinkedSessionCardTree({ node, depth, source, onJump, onOpenClaude }: Se
             <button
               type="button"
               className="st-task-ext-btn"
-              title="在 Claude 打开"
-              aria-label={`在 Claude 打开：${node.title}`}
+              title={isEn ? 'Open in Claude' : '在 Claude 打开'}
+              aria-label={isEn ? `Open in Claude: ${node.title}` : `在 Claude 打开：${node.title}`}
               onClick={e => {
                 e.stopPropagation();
                 onOpenClaude(node.link);
@@ -452,6 +472,7 @@ function LinkedSessionCardTree({ node, depth, source, onJump, onOpenClaude }: Se
             <LinkedSessionCardTree
               key={child.id}
               node={child}
+              lang={lang}
               depth={depth + 1}
               onJump={onJump}
               onOpenClaude={onOpenClaude}
@@ -492,6 +513,8 @@ export function FeishuTasksView({
   onUpdated,
   notify,
 }: FeishuTasksViewProps) {
+  const [lang] = useLang();
+  const isEn = lang === 'en';
   const [newTitle, setNewTitle] = useState('');
   const [newCategory, setNewCategory] = useState<TrackerCategory>('💼 ASA');
   const [adding, setAdding] = useState(false);
@@ -587,9 +610,9 @@ export function FeishuTasksView({
   const filtered = useMemo(
     () =>
       tracker
-        .map(item => filterTaskTree(item, needle))
+        .map(item => filterTaskTree(item, needle, lang))
         .filter((item): item is FeishuTrackerTask => item !== null),
-    [tracker, needle],
+    [tracker, needle, lang],
   );
 
   const grouped = useMemo(() => {
@@ -741,7 +764,7 @@ export function FeishuTasksView({
               onClick={() => onSelectTask(null)}
             >
               <ArrowLeft size={15} />
-              <span>返回任务列表</span>
+              <span>{isEn ? 'Back to Tasks' : '返回任务列表'}</span>
             </button>
             {selectedParent && (
               <>
@@ -752,14 +775,14 @@ export function FeishuTasksView({
                   title={selectedParent.title}
                   onClick={() => onSelectTask(selectedParent.id)}
                 >
-                  <span>父任务：{selectedParent.title}</span>
+                  <span>{isEn ? `Parent: ${selectedParent.title}` : `父任务：${selectedParent.title}`}</span>
                 </button>
               </>
             )}
             <span className="st-bar-sep" aria-hidden="true" />
             <span className="st-state">
               <i className={`st-dot ${dotClassFor(selectedTask.status)}`} />
-              {selectedTask.status || '未开始'}
+              {localizeTaskStatus(selectedTask.status, lang)}
             </span>
           </div>
 
@@ -771,7 +794,7 @@ export function FeishuTasksView({
               onClick={() => void handleRefreshLinks()}
             >
               <RefreshCw size={13.5} className={refreshingLinks || taskLinks?.pending ? 'spin' : ''} />
-              <span>刷新关联</span>
+              <span>{isEn ? 'Refresh links' : '刷新关联'}</span>
             </button>
             {taskUrl && (
               <a
@@ -782,7 +805,7 @@ export function FeishuTasksView({
                   openLink(taskUrl);
                 }}
               >
-                <span>在飞书打开</span>
+                <span>{isEn ? 'Open source doc' : '在飞书打开'}</span>
                 <ArrowUpRight size={14} />
               </a>
             )}
@@ -794,21 +817,29 @@ export function FeishuTasksView({
             <header className="st-reader-header">
               <h2 className="st-reader-title">{selectedTask.title}</h2>
               <div className="st-reader-meta">
-                {selectedTask.category && <span>{selectedTask.category}</span>}
-                {selectedTask.priority && <span>优先级：{selectedTask.priority}</span>}
+                {selectedTask.category && <span>{localizeTaskCategory(selectedTask.category, lang)}</span>}
+                {selectedTask.priority && (
+                  <span>
+                    {isEn
+                      ? `Priority: ${localizeTaskPriority(selectedTask.priority, lang)}`
+                      : `优先级：${selectedTask.priority}`}
+                  </span>
+                )}
                 {selectedTask.dueDate && (
                   <span className={overdue ? 'is-overdue-text' : ''}>
-                    截止 {selectedTask.dueDate}
+                    {isEn ? `Due ${selectedTask.dueDate}` : `截止 ${selectedTask.dueDate}`}
                   </span>
                 )}
               </div>
             </header>
 
             {childTasks.length > 0 && (
-              <section className="st-detail-section" aria-label="子任务">
+              <section className="st-detail-section" aria-label={isEn ? 'Sub-tasks' : '子任务'}>
                 <div className="st-detail-section-head">
-                  <span className="st-section-label">子任务</span>
-                  <span className="st-detail-count">{childSummaryText(selectedTask) || `${childTasks.length} 项`}</span>
+                  <span className="st-section-label">{isEn ? 'Sub-tasks' : '子任务'}</span>
+                  <span className="st-detail-count">
+                    {childSummaryText(selectedTask, lang) || (isEn ? `${childTasks.length} items` : `${childTasks.length} 项`)}
+                  </span>
                 </div>
                 <div className="st-subtask-list">
                   {childTasks.map(child => {
@@ -827,7 +858,7 @@ export function FeishuTasksView({
                           {childBadge && childBadge.count > 0 && (
                             <span className={`st-task-sess-badge ${childBadge.working ? 'is-working' : ''}`}>
                               {childBadge.working && <i className="st-dot working" aria-hidden="true" />}
-                              {childBadge.count} 会话
+                              {sessionCountText(childBadge.count, lang)}
                             </span>
                           )}
                           {child.dueDate && (
@@ -835,7 +866,7 @@ export function FeishuTasksView({
                               {shortDate(child.dueDate)}
                             </span>
                           )}
-                          <span className="st-subtask-status">{child.status || '未开始'}</span>
+                          <span className="st-subtask-status">{localizeTaskStatus(child.status, lang)}</span>
                         </span>
                       </button>
                     );
@@ -844,16 +875,18 @@ export function FeishuTasksView({
               </section>
             )}
 
-            <section className="st-detail-section" aria-label="关联 Claude 会话">
+            <section className="st-detail-section" aria-label={isEn ? 'Linked Claude sessions' : '关联 Claude 会话'}>
               <div className="st-detail-section-head">
-                <span className="st-section-label">关联 Claude 会话</span>
+                <span className="st-section-label">{isEn ? 'Linked Claude Sessions' : '关联 Claude 会话'}</span>
                 {taskLinks?.pending ? (
                   <span className="st-working-hint">
                     <LoaderCircle size={12.5} className="spin" />
-                    正在自动匹配未编号会话…
+                    {isEn ? 'Matching unnumbered sessions…' : '正在自动匹配未编号会话…'}
                   </span>
                 ) : directSessions.length > 0 ? (
-                  <span className="st-detail-count">点击任意主/子会话直达最左「会话」页</span>
+                  <span className="st-detail-count">
+                    {isEn ? 'Click any root or child session to jump to Sessions' : '点击任意主/子会话直达最左「会话」页'}
+                  </span>
                 ) : null}
               </div>
 
@@ -863,6 +896,7 @@ export function FeishuTasksView({
                     <LinkedSessionCardTree
                       key={entry.node.id}
                       node={entry.node}
+                      lang={lang}
                       depth={0}
                       source={entry.source}
                       onJump={sessionId => {
@@ -876,8 +910,8 @@ export function FeishuTasksView({
               ) : (
                 <div className="st-linked-empty">
                   {taskLinks?.pending
-                    ? '正在通过本地轻量模型判定关联会话…'
-                    : '暂无关联的活跃 Claude 会话'}
+                    ? (isEn ? 'Classifying related sessions with local lightweight model…' : '正在通过本地轻量模型判定关联会话…')
+                    : (isEn ? 'No active Claude sessions linked yet' : '暂无关联的活跃 Claude 会话')}
                 </div>
               )}
             </section>
@@ -894,8 +928,8 @@ export function FeishuTasksView({
           <input
             type="text"
             className="st-tasks-input"
-            placeholder="添加飞书 Tracker 任务…"
-            aria-label="添加飞书 Tracker 任务"
+            placeholder={isEn ? 'Add a new tracker task…' : '添加个人任务…'}
+            aria-label={isEn ? 'Add a new tracker task' : '添加个人任务'}
             maxLength={200}
             value={newTitle}
             disabled={adding || isBusyLoading || !snapshot?.configured}
@@ -903,14 +937,14 @@ export function FeishuTasksView({
           />
           <select
             className="st-tasks-cat"
-            aria-label="任务类别"
+            aria-label={isEn ? 'Task category' : '任务类别'}
             value={newCategory}
             disabled={adding || isBusyLoading || !snapshot?.configured}
             onChange={e => setNewCategory(e.target.value as TrackerCategory)}
           >
-            <option value="💼 ASA">💼 ASA</option>
-            <option value="📚 学习">📚 学习</option>
-            <option value="🏠 日常">🏠 日常</option>
+            <option value="💼 ASA">{isEn ? '💼 Work' : '💼 工作'}</option>
+            <option value="📚 学习">{isEn ? '📚 Study' : '📚 学习'}</option>
+            <option value="🏠 日常">{isEn ? '🏠 Life' : '🏠 日常'}</option>
           </select>
           <button
             type="submit"
@@ -918,7 +952,7 @@ export function FeishuTasksView({
             disabled={adding || isBusyLoading || !newTitle.trim() || !snapshot?.configured}
           >
             {adding ? <LoaderCircle size={13} className="spin" /> : <Plus size={13} />}
-            <span>添加</span>
+            <span>{isEn ? 'Add' : '添加'}</span>
           </button>
         </form>
 
@@ -930,7 +964,7 @@ export function FeishuTasksView({
             onClick={() => void handleRefresh()}
           >
             <RefreshCw size={12.5} className={isBusyLoading ? 'spin' : ''} />
-            <span>刷新</span>
+            <span>{isEn ? 'Refresh' : '刷新'}</span>
           </button>
           {snapshot?.baseUrl && (
             <button
@@ -938,7 +972,7 @@ export function FeishuTasksView({
               className="button small"
               onClick={() => openLink(snapshot.baseUrl)}
             >
-              <span>飞书原表</span>
+              <span>{isEn ? 'Source Table' : '任务原表'}</span>
               <ExternalLink size={12} />
             </button>
           )}
@@ -946,12 +980,12 @@ export function FeishuTasksView({
       </div>
 
       <div className="st-viewport st-tasks-viewport">
-        <main className="st-forest" aria-label="个人任务思维导图">
+        <main className="st-forest" aria-label={isEn ? 'Personal task mind-map' : '个人任务思维导图'}>
           {snapshot?.error && (
             <div className="st-reader-error st-tasks-error" role="alert">
               <span>{snapshot.error}</span>
               <button type="button" className="text-button" onClick={() => void handleRefresh()}>
-                重试
+                {isEn ? 'Retry' : '重试'}
               </button>
             </div>
           )}
@@ -959,22 +993,28 @@ export function FeishuTasksView({
           {!loaded || (snapshot?.loading && tracker.length === 0) ? (
             <div className="st-empty st-tasks-empty">
               <LoaderCircle size={18} className="spin" />
-              <span>正在拉取飞书任务…</span>
+              <span>{isEn ? 'Syncing tracker tasks…' : '正在拉取任务…'}</span>
             </div>
           ) : !snapshot?.configured ? (
-            <div className="st-empty">尚未配置飞书个人任务数据源（~/.loom/feishu-tasks.json）</div>
+            <div className="st-empty">
+              {isEn
+                ? 'Task tracker not configured (~/.loom/feishu-tasks.json)'
+                : '尚未配置个人任务数据源（~/.loom/feishu-tasks.json）'}
+            </div>
           ) : grouped.length === 0 ? (
             snapshot.error && !snapshot.updatedAt ? null : (
               <div className="st-empty">
-                {needle ? '没有匹配的个人任务' : '当前没有未完成的个人任务'}
+                {needle
+                  ? (isEn ? 'No matching tasks' : '没有匹配的个人任务')
+                  : (isEn ? 'No open tasks right now' : '当前没有未完成的个人任务')}
               </div>
             )
           ) : (
             grouped.map(group => (
-              <div key={group.key} className="st-task-group" aria-label={group.label}>
+              <div key={group.key} className="st-task-group" aria-label={localizeTaskStatus(group.label, lang)}>
                 <div className="st-task-group-head">
                   <i className={`st-dot ${group.dotClass}`} aria-hidden="true" />
-                  <span>{group.label}</span>
+                  <span>{localizeTaskStatus(group.label, lang)}</span>
                   <em>{group.roots.length}</em>
                 </div>
                 <div className="st-task-group-trees">
@@ -982,6 +1022,7 @@ export function FeishuTasksView({
                     <TaskTreeRow
                       key={root.key}
                       root={root}
+                      lang={lang}
                       today={today}
                       expanded={expanded}
                       activeKeys={activeKeys}

@@ -13,6 +13,7 @@ import {
 } from '../shared/types';
 import { api, applyThemeAndZoom, chooseFolder, copyText, openFolder, post, shortPath } from './api';
 import { ToolMark } from './components';
+import { useLang } from './i18n';
 
 export type SettingsTab = 'general' | 'tasks' | 'agents' | 'about';
 
@@ -87,6 +88,7 @@ export function SettingsPage({
   onRefreshHealth,
   notify,
 }: Props) {
+  const [lang, setLang] = useLang();
   const [tab, setTab] = useState<SettingsTab>(() => {
     const urlTab = new URLSearchParams(window.location.search).get('tab') as SettingsTab | null;
     if (urlTab && SETTINGS_TABS.some(t => t.id === urlTab)) return urlTab;
@@ -229,12 +231,13 @@ export function SettingsPage({
 
   // Row visibility per section when searching
   const showAppearance = matchesRow('general', '外观 Appearance 跟随系统 浅色 深色 system light dark');
+  const showLanguage = matchesRow('general', '界面语言 Language 中文 English 双语 i18n');
   const showTextSize = matchesRow('general', '文字大小 Text size 100% 110% 125% 150% 缩放 字体大小');
   const showLogin = matchesRow('general', '开机自启 Open at login 登录项 LaunchAgents 自动启动');
   const showKeepAwake = matchesRow('general', '防止休眠 Prevent sleep 保持唤醒 屏幕常亮 caffeinate');
   const showNotifyTaskEnd = matchesRow('general', `任务结束通知 Task completion notification 系统通知 提醒 ${notifyProblem}`);
   const showSessionTerminal = matchesRow('general', `会话终端 Session terminal tmux Terminal iTerm Ghostty Warp kitty ${activeTerminalLabel}`);
-  const generalHasHits = showAppearance || showTextSize || showLogin || showKeepAwake || showNotifyTaskEnd || showSessionTerminal;
+  const generalHasHits = showAppearance || showLanguage || showTextSize || showLogin || showKeepAwake || showNotifyTaskEnd || showSessionTerminal;
 
   const showDefaultTool = matchesRow('tasks', '默认 Agent 工具 Default agent tool Claude Code Codex Pi Gemini OpenCode Cursor');
   const showDefaultOneShot = matchesRow('tasks', '默认任务类型 一次性任务 持续交流 自动提交并归档 oneShot');
@@ -366,6 +369,23 @@ export function SettingsPage({
                   { value: 'dark', label: '深色' },
                 ]}
                 onChange={val => void savePatch({ theme: val })}
+              />
+            </div>
+          )}
+
+          {showLanguage && (
+            <div className="magpie-row pref">
+              <div className="who">
+                <div className="name">{lang === 'en' ? 'Language' : '界面语言'}</div>
+              </div>
+              <Segmented
+                ariaLabel={lang === 'en' ? 'Language' : '界面语言'}
+                value={lang}
+                options={[
+                  { value: 'zh', label: '中文' },
+                  { value: 'en', label: 'English' },
+                ]}
+                onChange={val => setLang(val)}
               />
             </div>
           )}

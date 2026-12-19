@@ -2,22 +2,38 @@
 
 English | [中文](README.zh.md)
 
-> A local-first macOS menu bar workspace and Agent kanban board — unify your Claude sessions, hierarchical tasks, and multi-Agent workflows in a single native binary.
+> A local-first macOS menu bar workspace and Agent kanban board — connect your hierarchical tasks, live Claude session trees, and multi-Agent workflows in one lightweight native binary.
 
-![Loom Tasks Workspace](docs/assets/tasks-preview.png)
+![Loom Tasks Workspace (English UI)](docs/assets/tasks-preview.png)
 
-Built with **Go + Wails v3 + AppKit (`cgo`)** and **React 19 + TypeScript**, Loom embeds its entire web UI via `//go:embed`, stays out of the Dock as a lightweight menu bar companion, and opens the full workspace in your default browser at `http://127.0.0.1:4310`.
+Built with **Go + Wails v3 + AppKit (`cgo`)** and **React 19 + TypeScript**, Loom embeds its entire web UI via `//go:embed`, lives quietly in the macOS menu bar without occupying the Dock, and serves a bilingual (English / Simplified Chinese) workspace at `http://127.0.0.1:4310`.
 
-## Highlights
+## Why Loom
 
-| Capability | What it does |
-| --- | --- |
-| **Task Mind-Map** | Hierarchical tasks grouped by status (`进行中` / `审阅中` / `未开始`), collapsed by default with `+N` toggles and smooth Bézier sub-task branches. |
-| **Task ↔ Session Linking** | Click any task or sub-task to open a full-screen detail view that automatically links active Claude sessions by `[NNNN]` code or via a local lightweight LLM, and jumps directly to the matching root or child session in the Sessions view. |
-| **Session Forest** | Live tree view of unarchived Claude Desktop sessions (root, forked, and dispatched children) with attached preview links, full-screen reading, background continuation, and one-click archiving. |
-| **Agent Kanban & Inbox** | Run Claude Code, Codex, or Pi tasks in headless or tmux mode across `todo`, `doing`, `waiting`, and `done`, with built-in diff review, commit/PR creation, and Markdown note archiving. |
-| **Menu Bar Panel** | Non-activating macOS menu bar popover panel for quick status checks, task dispatch, and embedded local web previews without leaving your current app. |
-| **Event-Driven & Low-Overhead** | Uses `mtime` incremental file caching, SSE push updates (`/api/events`) instead of aggressive polling, idle ticker sleep when no board task is running, and bounded usage counters (`~/.loom/usage-stats.json`). |
+Running multiple coding Agents in parallel breaks down quickly when tasks live in one tracker, Claude sessions scatter across dozens of windows and forks, and local previews vanish across terminal tabs. Loom is designed around four core advantages:
+
+1. **Task tree ↔ Claude session tree in one loop**: Parent tasks start collapsed in a compact status-grouped mind-map and expand inline with `+N` Bézier sub-task branches. Clicking any task or sub-task opens a full-screen detail page that automatically links active Claude sessions — instantly by `[NNNN]` task code, and asynchronously via a local lightweight LLM for unnumbered sessions — with one-click jump to the exact root or child session and one-click return to the task.
+2. **True session lineage instead of a flat list**: The leftmost **Sessions** view reconstructs parent, forked, and dispatched child relationships across unarchived Claude Desktop sessions. Inspect each node's overall goal, current goal, latest reply, and attached local web previews, send follow-up instructions in the background, or archive with undo.
+3. **Engineered for all-day background use (near-0% idle CPU)**: Compiled to a single native Go + AppKit binary with no Electron or always-on Node runtime. Incremental `mtime` file caching cuts hundreds of session JSON scans from ~200 ms to ~3 ms; Server-Sent Events (`/api/events`) replace aggressive polling; background timers sleep when no board task is active; usage tracking stores only a bounded `< 5 KB` counter JSON rather than unbounded logs.
+4. **Unified multi-Agent workflow, strictly local-first**: Orchestrate **Claude Code**, **Codex**, and **Pi** in headless auto-commit mode or interactive `tmux` sessions, review Git diffs before committing or opening a PR, and archive completed tasks to Markdown / Obsidian — with all state stored locally under `~/.loom/`.
+
+### Engineering Trade-offs at a Glance
+
+| Dimension | Typical multi-window workflow | Loom |
+| --- | --- | --- |
+| Task & session context | Manually hunting across tabs and tracker rows | Automatic `[NNNN]` + cached local-LLM linking with bidirectional jump |
+| Runtime footprint | Electron + Node + polling loops | Single Go + Wails native binary, `mtime` cache + SSE push, ~0% idle CPU |
+| Background visibility | Switching windows to check progress | Non-activating macOS menu bar popover panel + system notifications |
+| Agent lock-in | Tied to one CLI | Unified runner and hook protocol for Claude Code, Codex, and Pi |
+| UI language | Single locale | Built-in English & Simplified Chinese toggle (`Settings → Language` or `?lang=en`) |
+
+## Workspace Views
+
+1. **Sessions (leftmost tab)**: Interactive forest of active Claude sessions (root, fork, and dispatched children). Click any node for a full-screen reader with goals, latest Markdown reply, attached `preview-hub` links, background continuation, and highlight-on-return graph localization.
+2. **Inbox**: Focused queue of Agent tasks in `waiting` state that need your decision, follow-up message, or Git diff approval.
+3. **Board**: Full `todo` / `doing` / `waiting` / `done` kanban board. Pick project directories via the native macOS directory picker, drag cards from `todo` to `doing` to launch an Agent, inspect diffs before committing or opening a PR, and clear completed cards in one click.
+4. **Tasks**: Hierarchical mind-map of personal Tracker tasks (optional, configured in `~/.loom/feishu-tasks.json`). Default-collapsed cards show sub-task progress and live linked-session badges; click `+N` to expand inline or click a card to open its full-screen task page.
+5. **Menu Bar Panel**: Click the macOS menu bar icon to check status, dispatch a new task, or browse embedded local web previews without leaving your active app.
 
 ## Quick Start (macOS only)
 
@@ -39,14 +55,7 @@ You can also run the CLI or development mode directly:
 make dev        # Run desktop shell + Vite dev server with hot reload
 ```
 
-When `loom.app` launches from Finder or Launchpad, it automatically probes your login shell `PATH` (`~/.local/bin`, `/opt/homebrew/bin`, `nvm`, etc.) and Agent environment variables. The default data directory is `~/.loom/` (legacy `~/.agent-kanban/` data is migrated automatically on first launch).
-
-## Workspace Views
-
-1. **Sessions (leftmost tab)**: Displays active Claude sessions as interactive relationship trees. Click any node for a full-screen reader with overall goal, current goal, latest reply, attached previews, and background follow-up input.
-2. **Inbox**: Collects Agent tasks in `waiting` state that need your decision, follow-up, or diff approval.
-3. **Board**: Full `todo` / `doing` / `waiting` / `done` kanban board. Create tasks with the macOS native directory picker, drag cards from `todo` to `doing` to start running, review diffs before committing or opening a PR, and clear finished cards with one click.
-4. **Tasks**: Compact mind-map view of personal Tracker tasks (optional, configured via `~/.loom/feishu-tasks.json`). Parent tasks start collapsed; click `+N` to expand sub-tasks inline or click a card to open its detail page with linked Claude sessions and one-click jump back to the Sessions tab.
+When `loom.app` launches from Finder or Launchpad, it automatically probes your login shell `PATH` (`~/.local/bin`, `/opt/homebrew/bin`, `nvm`, etc.) and Agent environment variables. Switch the UI between English and Chinese anytime in **Settings → General → Language**, or open `http://127.0.0.1:4310/?lang=en`.
 
 ### Tools and Hooks
 
@@ -65,6 +74,8 @@ loom output '/path/to/report.md' '/path/to/artifact.html'
 ```
 
 ## Local Data
+
+All data stays on your Mac under `~/.loom/` (legacy `~/.agent-kanban/` data is migrated automatically on first launch):
 
 ```text
 ~/.loom/

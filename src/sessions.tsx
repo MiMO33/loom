@@ -3,6 +3,7 @@ import { Archive, ArrowLeft, ArrowUpRight, Globe, LoaderCircle, Send } from 'luc
 import type { CcdSessionNode, CcdSessionPreview, CcdSessionsSnapshot } from '../shared/types';
 import { openExternal, post } from './api';
 import { Markdown } from './components';
+import { localizeSessionRelation, useLang, type Lang } from './i18n';
 
 interface LayoutBox {
   node: CcdSessionNode;
@@ -37,6 +38,7 @@ function formatTime(ms: number): string {
 
 interface TreeRowProps {
   root: CcdSessionNode;
+  lang: Lang;
   collapsed: Set<string>;
   activeIds: Set<string> | null;
   locatedId: string | null;
@@ -48,6 +50,7 @@ interface TreeRowProps {
 
 function SessionTreeRow({
   root,
+  lang,
   collapsed,
   activeIds,
   locatedId,
@@ -56,6 +59,7 @@ function SessionTreeRow({
   onArchive,
   onHover,
 }: TreeRowProps) {
+  const isEn = lang === 'en';
   const nodeRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const [positions, setPositions] = useState<Map<string, { x: number; y: number }>>(() => new Map());
   const [edges, setEdges] = useState<EdgePath[]>([]);
@@ -245,15 +249,15 @@ function SessionTreeRow({
               <div className="st-node-top">
                 <span className="st-state">
                   <i className={`st-dot ${node.state === 'working' ? 'working' : 'idle'}`} />
-                  {node.state === 'working' ? '运行中' : '空闲'}
+                  {node.state === 'working' ? (isEn ? 'Running' : '运行中') : (isEn ? 'Idle' : '空闲')}
                 </span>
                 <span className="st-node-top-right">
                   <span className="st-time">{formatTime(node.updatedAt)}</span>
                   <button
                     type="button"
                     className="st-node-archive"
-                    title="归档会话"
-                    aria-label={`归档 ${node.title}`}
+                    title={isEn ? 'Archive session' : '归档会话'}
+                    aria-label={isEn ? `Archive ${node.title}` : `归档 ${node.title}`}
                     onClick={e => {
                       e.stopPropagation();
                       onArchive(node);
@@ -268,7 +272,11 @@ function SessionTreeRow({
               {(node.previews?.length ?? 0) > 0 && (
                 <div className="st-node-previews-badge">
                   <Globe size={11.5} />
-                  <span>{node.previews!.length} 个预览网页</span>
+                  <span>
+                    {isEn
+                      ? `${node.previews!.length} ${node.previews!.length === 1 ? 'preview' : 'previews'}`
+                      : `${node.previews!.length} 个预览网页`}
+                  </span>
                 </div>
               )}
 
@@ -319,6 +327,8 @@ export function SessionsForest({
   onClearReturnTask,
   onConsumedFocus,
 }: SessionsForestProps) {
+  const [lang] = useLang();
+  const isEn = lang === 'en';
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [locatedId, setLocatedId] = useState<string | null>(null);
@@ -573,11 +583,11 @@ export function SessionsForest({
                 <button
                   type="button"
                   className="st-back-btn st-return-task-btn"
-                  title={`返回任务：${returnTask.title}`}
+                  title={isEn ? `Back to task: ${returnTask.title}` : `返回任务：${returnTask.title}`}
                   onClick={onReturnTask}
                 >
                   <ArrowLeft size={15} />
-                  <span>返回任务</span>
+                  <span>{isEn ? 'Back to task' : '返回任务'}</span>
                 </button>
                 <span className="st-bar-sep" aria-hidden="true" />
               </>
@@ -588,14 +598,14 @@ export function SessionsForest({
               onClick={backToGraph}
             >
               <ArrowLeft size={15} />
-              <span>返回关系图</span>
+              <span>{isEn ? 'Back to graph' : '返回关系图'}</span>
             </button>
             <span className="st-bar-sep" aria-hidden="true" />
             <span className="st-state">
               <i className={`st-dot ${isWorking ? 'working' : 'idle'}`} />
-              {isWorking ? '运行中' : '空闲'}
+              {isWorking ? (isEn ? 'Running' : '运行中') : (isEn ? 'Idle' : '空闲')}
             </span>
-            <span className="st-bar-muted">{selectedNode.relation}</span>
+            <span className="st-bar-muted">{localizeSessionRelation(selectedNode.relation, lang)}</span>
           </div>
           <div className="st-reader-bar-right">
             <a
@@ -608,7 +618,7 @@ export function SessionsForest({
                 });
               }}
             >
-              <span>在 Claude 打开</span>
+              <span>{isEn ? 'Open in Claude' : '在 Claude 打开'}</span>
               <ArrowUpRight size={14} />
             </a>
             <button
@@ -618,7 +628,7 @@ export function SessionsForest({
               onClick={() => void archiveNode(selectedNode)}
             >
               <Archive size={14} />
-              <span>{archiving ? '归档中…' : '归档'}</span>
+              <span>{archiving ? (isEn ? 'Archiving…' : '归档中…') : (isEn ? 'Archive' : '归档')}</span>
             </button>
           </div>
         </div>
@@ -672,22 +682,22 @@ export function SessionsForest({
 
             <div className="st-goals-grid">
               <section className="st-goal-card">
-                <div className="st-section-label">总目标</div>
+                <div className="st-section-label">{isEn ? 'Overall Goal' : '总目标'}</div>
                 <div className="st-section-text">{selectedNode.overallGoal}</div>
               </section>
               <section className="st-goal-card">
-                <div className="st-section-label">当前目标</div>
+                <div className="st-section-label">{isEn ? 'Current Goal' : '当前目标'}</div>
                 <div className="st-section-text">{selectedNode.currentGoal}</div>
               </section>
             </div>
 
             <section className="st-reply-card">
               <div className="st-reply-head">
-                <span className="st-section-label">最后的回复</span>
+                <span className="st-section-label">{isEn ? 'Latest Reply' : '最后的回复'}</span>
                 {isWorking && (
                   <span className="st-working-hint">
                     <LoaderCircle size={13} className="spin" />
-                    后台执行中，完成后自动更新
+                    {isEn ? 'Running in background, updates automatically' : '后台执行中，完成后自动更新'}
                   </span>
                 )}
               </div>
@@ -695,7 +705,7 @@ export function SessionsForest({
                 {selectedNode.lastReply ? (
                   <Markdown text={selectedNode.lastReply} />
                 ) : (
-                  <p className="st-empty-reply">暂无回复</p>
+                  <p className="st-empty-reply">{isEn ? 'No reply yet' : '暂无回复'}</p>
                 )}
               </div>
             </section>
@@ -710,8 +720,8 @@ export function SessionsForest({
               rows={3}
               placeholder={
                 isWorking
-                  ? '该会话正在后台运行，等待本轮结束后可继续发送…'
-                  : '继续给该会话发指令（⌘ + Enter 发送，后台自动续跑）'
+                  ? (isEn ? 'Session is running in background…' : '该会话正在后台运行，等待本轮结束后可继续发送…')
+                  : (isEn ? 'Send a follow-up prompt (⌘ + Enter to resume in background)' : '继续给该会话发指令（⌘ + Enter 发送，后台自动续跑）')
               }
               value={replyText}
               disabled={sending || isWorking}
@@ -724,7 +734,7 @@ export function SessionsForest({
               }}
             />
             <div className="st-composer-actions">
-              <span className="st-composer-hint">⌘ + Enter 发送</span>
+              <span className="st-composer-hint">{isEn ? '⌘ + Enter to send' : '⌘ + Enter 发送'}</span>
               <button
                 type="button"
                 className="st-send-btn"
@@ -732,7 +742,7 @@ export function SessionsForest({
                 onClick={() => void sendContinue()}
               >
                 {sending ? <LoaderCircle size={14} className="spin" /> : <Send size={14} />}
-                <span>{sending ? '派发中…' : '发送并继续'}</span>
+                <span>{sending ? (isEn ? 'Sending…' : '派发中…') : (isEn ? 'Send & continue' : '发送并继续')}</span>
               </button>
             </div>
           </div>
@@ -756,12 +766,13 @@ export function SessionsForest({
           </div>
         )}
         {!loaded ? null : trees.length === 0 ? (
-          <div className="st-empty">暂无未归档会话</div>
+          <div className="st-empty">{isEn ? 'No active sessions' : '暂无未归档会话'}</div>
         ) : (
           trees.map(root => (
             <SessionTreeRow
               key={root.id}
               root={root}
+              lang={lang}
               collapsed={collapsed}
               activeIds={activeIds}
               locatedId={locatedId}
